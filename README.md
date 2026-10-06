@@ -6,13 +6,43 @@
 
 ## 🧠 Overview
 
-**CLARITY** is a machine learning pipeline that automates trading card identification, condition assessment, and market valuation.
+**CLARITY** identifies Pokémon cards from photos. A user uploads a photo; the cropping half finds the card, flattens it to a clean, upright 600x825 image, and hands it to the embedding half, which embeds it with CLIP and searches a FAISS index of reference card images pulled from the TCGdex API, returning the five closest matching cards. A small backend and web page wrap this end to end, and a labelled set of real test photos measures how well it works.
 
-Instead of focusing on complex frontend interfaces, the project centers on core AI logic and model integration:
+**Future work:** condition assessment (measuring card centering) and market valuation (predicting card prices).
 
-1. **Multimodal Recognition:** Uses a CLIP embedding space to instantly match uploaded card photos against a vector index.
-2. **Geometric Analysis:** Applies OpenCV to analyze card boundaries and compute automated centering ratios.
-3. **Market Valuation:** Employs a regression model (XGBoost/Random Forest) to forecast card pricing based on historical sales data and condition metrics.
+---
+
+## 🗂️ Project Structure
+
+```
+CLARITY/
+├── clarity/               # the Python package: everything between photo in and match out
+│   ├── cropping/          # find the card in a photo and produce an upright 600x825 crop
+│   ├── embedding/         # embed card images, build the FAISS index, search for matches
+│   └── evaluation/        # measure top-1 / top-5 accuracy and crop success rate
+├── app/
+│   ├── backend/           # API server exposing one "identify this card" endpoint
+│   └── frontend/          # web page to upload a photo and show the top five matches
+├── scripts/               # one-off command-line tools (pull_tcgdex.py downloads the data)
+├── tests/                 # automated tests for each half and the full pipeline
+├── notebooks/             # experiments and exploration
+├── test_photos/           # real photos of cards with labels.csv recording the right answer
+├── archive/               # early API test notebooks, kept for reference only
+└── data/                  # downloaded card data and images (not tracked by Git)
+```
+
+---
+
+## 👥 Ownership
+
+| Area | Owner |
+|---|---|
+| `clarity/embedding/` | Samipya |
+| `clarity/cropping/` | Tiernan |
+| `clarity/evaluation/`, `app/`, `tests/`, `notebooks/`, `test_photos/` | Shared |
+| `scripts/`, `data/` | Samipya (already built) |
+
+The two halves meet at one handoff: cropping outputs a single upright RGB image at 600x825 (or "no card found"), and search returns up to five ranked cards with card id, name, set, similarity score, and image path. See the READMEs in `clarity/cropping/` and `clarity/embedding/`.
 
 ---
 
