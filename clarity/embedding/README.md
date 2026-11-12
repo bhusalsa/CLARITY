@@ -6,6 +6,7 @@ Turns card images into embeddings, builds a FAISS index over every reference car
 
 | File | What it would do |
 |---|---|
+| `clip_model.py` | Load the CLIP model and processor (`openai/clip-vit-large-patch14-336`) once per process and share them through `get_clip()`. Requires a CUDA GPU. |
 | `encoder.py` | Embed images with a swappable model (CLIP by default), so different models can be compared without changing the rest of the code. |
 | `build_index.py` | Embed all reference cards listed in `data/cards.parquet` and build and save the FAISS index. |
 | `search.py` | Given an image, return the top matching cards from the index. |
