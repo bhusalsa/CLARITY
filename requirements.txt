@@ -1,0 +1,27 @@
+# Python 3.12. Install with: pip install -r requirements.txt
+
+# PyTorch CUDA 13.0 builds (clip_model.py requires a CUDA GPU)
+--extra-index-url https://download.pytorch.org/whl/cu130
+
+# Embedding
+torch==2.14.1
+torchvision==0.29.1  # image preprocessing for the CLIP processor
+transformers==5.22.1
+python-dotenv==1.2.4
+faiss-cpu==1.16.0  # vector search in search.py
+
+# Cropping (the full build, because pipeline.py uses cv2.imshow)
+opencv-python==5.0.0.93
+numpy==2.5.3
+
+# Data pull and tests
+pandas==3.0.6
+pyarrow==25.0.1  # parquet support for pandas
+pillow==12.3.0
+requests==2.34.2
+tqdm==4.70.1
+
+# Testing and notebooks
+pytest==9.1.1
+ipykernel==7.4.0
+matplotlib==3.11.2

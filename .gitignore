@@ -11,3 +11,5 @@ test_photos/*.JPG
 test_photos/*.JPEG
 test_photos/*.PNG
 test_photos/*.HEIC
+/notebooks/test_*.ipynb
+.env
