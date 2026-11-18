@@ -1,0 +1,267 @@
+"""Tests for clarity/pipeline.py: identify() from photo in to match, shortlist or "not found" out.
+
+Run from the repo root with:  python -m pytest tests/test_pipeline.py
+
+Two groups:
+- Decision logic: search and OCR are replaced with fixed results, so these run anywhere
+  (no GPU, index or data needed) and check every status identify() can return.
+- End to end: the real model, index and OCR on reference cards and TCG-AR crops.
+  Skipped unless data/index/ exists and a CUDA GPU is available.
+"""
+
+import io
+
+import pytest
+import torch
+from PIL import Image
+
+import clarity.ocr.read_number as ocr
+import clarity.pipeline as pipeline
+from clarity.config import (CARD_SIZE, CONFIDENT_MARGIN, DATA, FAISS_FILE, MIN_OCR_CONFIDENCE,
+                            MIN_SCORE, TCGAR_DIR, TOP_K)
+
+RESULT_KEYS = {"status", "reason", "matches", "ocr", "flipped", "timing_ms"}
+MATCH_KEYS = {"rank", "card_id", "name", "set", "score", "image_path"}
+
+
+# --------------------------------------------------------------------------- helpers
+
+def candidates(scores):
+    """Fake search results: card-1, card-2, ... with the given scores, best first."""
+    return [{"rank": i, "card_id": f"card-{i}", "name": f"Card {i}", "set": "Test Set", "score": s}
+            for i, s in enumerate(scores, start=1)]
+
+
+def reading(number, total, confidence=0.9):
+    return {"number": number, "total": total, "confidence": confidence, "raw": f"{number}/{total}"}
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    """Replace search and OCR with fixed answers. Returns a function to set them."""
+    calls = {"search": 0, "ocr": 0}
+
+    def setup(results, ocr_reading=None, printed=None, flipped=False):
+        # Printed (number, total) per card; by default card-i is number i of 100
+        printed = printed or {r["card_id"]: (str(r["rank"]), 100) for r in results}
+
+        def fake_orientation(card):
+            calls["search"] += 1
+            return card, [dict(r) for r in results], flipped
+
+        def fake_read(card):
+            calls["ocr"] += 1
+            return ocr_reading
+
+        monkeypatch.setattr(pipeline, "best_orientation", fake_orientation)
+        monkeypatch.setattr(pipeline, "read_number", fake_read)
+        monkeypatch.setattr(pipeline, "printed_key", printed.__getitem__)
+        monkeypatch.setattr(ocr, "printed_key", printed.__getitem__)   # used inside rerank()
+        monkeypatch.setattr(pipeline, "add_image_paths",
+                            lambda ms: [m | {"image_path": f"images/{m['card_id']}.webp"} for m in ms])
+        return calls
+
+    return setup
+
+
+@pytest.fixture
+def photo():
+    return Image.new("RGB", (300, 400), (200, 50, 50))
+
+
+# --------------------------------------------------------------------------- input handling
+
+def test_load_image_accepts_path_bytes_and_pil(tmp_path, photo):
+    path = tmp_path / "card.png"
+    photo.save(path)
+    buffer = io.BytesIO()
+    photo.save(buffer, format="PNG")
+
+    for source in (path, str(path), buffer.getvalue(), photo.convert("L")):
+        img = pipeline.load_image(source)
+        assert img.mode == "RGB"
+        assert img.size == photo.size
+
+
+def test_placeholder_crop_returns_card_size(photo):
+    card, problem = pipeline.crop_card(photo)
+    assert problem is None
+    assert card.size == CARD_SIZE
+
+
+# --------------------------------------------------------------------------- decisions
+
+def test_no_card_detected_is_not_found_and_skips_search(fake, photo, monkeypatch):
+    calls = fake(candidates([0.9, 0.8]))
+    monkeypatch.setattr(pipeline, "crop_card", lambda p: (None, "no outline"))
+
+    result = pipeline.identify(photo)
+
+    assert result["status"] == "not_found"
+    assert "no outline" in result["reason"]
+    assert result["matches"] == []
+    assert calls == {"search": 0, "ocr": 0}
+
+
+def test_low_score_is_not_found_and_skips_ocr(fake, photo):
+    calls = fake(candidates([MIN_SCORE - 0.01, MIN_SCORE - 0.02]))
+
+    result = pipeline.identify(photo)
+
+    assert result["status"] == "not_found"
+    assert result["matches"] == []
+    assert calls["ocr"] == 0
+
+
+def test_ocr_number_and_total_decide_the_match(fake, photo):
+    # CLIP ranks card-1 first, but OCR reads card-3's number and set total
+    fake(candidates([0.90, 0.89, 0.88, 0.87, 0.86]), ocr_reading=reading("3", 100))
+
+    result = pipeline.identify(photo)
+
+    assert result["status"] == "match"
+    assert [m["card_id"] for m in result["matches"]] == ["card-3"]
+    assert result["matches"][0]["rank"] == 1
+    assert result["ocr"]["number"] == "3"
+
+
+def test_low_ocr_confidence_gives_candidates(fake, photo):
+    low = MIN_OCR_CONFIDENCE - 0.1
+    fake(candidates([0.90, 0.89, 0.88, 0.87, 0.86]), ocr_reading=reading("3", 100, confidence=low))
+
+    result = pipeline.identify(photo)
+
+    assert result["status"] == "candidates"
+    assert result["matches"][0]["card_id"] == "card-3"      # still re-ranked to the front
+
+
+def test_ocr_matching_two_printings_gives_candidates(fake, photo):
+    results = candidates([0.90, 0.89, 0.88, 0.87, 0.86])
+    printed = {"card-1": ("4", 102), "card-2": ("4", 102), "card-3": ("7", 102),
+               "card-4": ("8", 102), "card-5": ("9", 102)}
+    fake(results, ocr_reading=reading("4", 102), printed=printed)
+
+    result = pipeline.identify(photo)
+
+    assert result["status"] == "candidates"
+    assert {m["card_id"] for m in result["matches"][:2]} == {"card-1", "card-2"}
+
+
+def test_clear_visual_margin_without_ocr_is_a_match(fake, photo):
+    fake(candidates([0.90, 0.90 - CONFIDENT_MARGIN - 0.01, 0.80]), ocr_reading=None)
+
+    result = pipeline.identify(photo)
+
+    assert result["status"] == "match"
+    assert [m["card_id"] for m in result["matches"]] == ["card-1"]
+
+
+def test_small_visual_margin_without_ocr_gives_top_k_candidates(fake, photo):
+    scores = [0.900, 0.899, 0.898, 0.897, 0.896, 0.895, 0.894, 0.893, 0.892, 0.891]
+    fake(candidates(scores), ocr_reading=None)
+
+    result = pipeline.identify(photo)
+
+    assert result["status"] == "candidates"
+    assert len(result["matches"]) == TOP_K
+    assert [m["rank"] for m in result["matches"]] == list(range(1, TOP_K + 1))
+
+
+def test_ocr_reading_with_no_matching_candidate_gives_candidates(fake, photo):
+    # A clear visual margin, but OCR read a number none of the candidates has
+    fake(candidates([0.95, 0.80, 0.79]), ocr_reading=reading("77", 100))
+
+    result = pipeline.identify(photo)
+
+    assert result["status"] == "candidates"
+    assert result["matches"][0]["card_id"] == "card-1"
+
+
+def test_result_has_agreed_fields(fake, photo):
+    fake(candidates([0.95, 0.80]), ocr_reading=None, flipped=True)
+
+    result = pipeline.identify(photo)
+
+    assert set(result) == RESULT_KEYS
+    assert result["flipped"] is True
+    assert set(result["timing_ms"]) == {"crop", "search", "ocr", "total"}
+    for match in result["matches"]:
+        assert set(match) == MATCH_KEYS
+
+
+# --------------------------------------------------------------------------- end to end
+
+needs_model = pytest.mark.skipif(
+    not FAISS_FILE.exists() or not torch.cuda.is_available(),
+    reason="needs data/index (python -m clarity.embedding.build_index) and a CUDA GPU",
+)
+
+
+def match_ids(result):
+    return [m["card_id"] for m in result["matches"]]
+
+
+@needs_model
+@pytest.mark.parametrize("card_id, path", [
+    ("base1-4", "images/base1/base1-4.webp"),            # Base Set Charizard, many reprints
+    ("sv03.5-146", "images/sv03.5/sv03.5-146.webp"),     # Scarlet & Violet, zero-padded id
+    ("swsh12-139", "images/swsh12/swsh12-139.webp"),     # Sword & Shield
+])
+def test_reference_card_finds_itself(card_id, path):
+    result = pipeline.identify(DATA / path)
+
+    assert result["status"] in {"match", "candidates"}
+    assert result["matches"][0]["card_id"] == card_id
+    assert result["flipped"] is False
+    for match in result["matches"]:
+        assert set(match) == MATCH_KEYS
+        assert (DATA / match["image_path"]).exists()
+
+
+@needs_model
+def test_bytes_input_gives_same_answer_as_path():
+    path = DATA / "images/sv03.5/sv03.5-146.webp"
+    from_path = pipeline.identify(path)
+    from_bytes = pipeline.identify(path.read_bytes())
+
+    assert match_ids(from_bytes) == match_ids(from_path)
+    assert from_bytes["status"] == from_path["status"]
+
+
+@needs_model
+def test_upside_down_card_is_turned_and_found():
+    card = Image.open(DATA / "images/sv03.5/sv03.5-146.webp").rotate(180)
+
+    result = pipeline.identify(card)
+
+    assert result["flipped"] is True
+    assert result["matches"][0]["card_id"] == "sv03.5-146"
+
+
+@needs_model
+def test_blank_image_is_not_a_confident_match():
+    result = pipeline.identify(Image.new("RGB", CARD_SIZE, (120, 120, 120)))
+
+    assert result["status"] != "match"
+
+
+# Real photos: TCG-AR crops (French cards, cut out from hand-labelled corners) that the
+# current system identifies correctly. A regression check, not an accuracy measure;
+# see notebooks/eval_tcgar.ipynb for accuracy. Replace with test_photos/ once it has photos.
+TCGAR_CASES = [
+    ("crops/17_13.png", "swsh1-163", False),
+    ("crops/44_13.png", "ex13-85", False),
+    ("crops/39_12.png", "sm12-190", False),
+    ("crops_unrotated/8_16.png", "sm11-181", True),      # upside down in the photo
+]
+
+
+@needs_model
+@pytest.mark.skipif(not (TCGAR_DIR / "crops").exists(), reason="run notebooks/eval_tcgar.ipynb first")
+@pytest.mark.parametrize("crop, card_id, upside_down", TCGAR_CASES)
+def test_tcgar_photo_is_identified(crop, card_id, upside_down):
+    result = pipeline.identify(TCGAR_DIR / crop)
+
+    assert result["status"] != "not_found"
+    assert card_id in match_ids(result)
+    assert result["flipped"] is upside_down

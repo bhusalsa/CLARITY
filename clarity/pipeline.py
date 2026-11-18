@@ -87,6 +87,7 @@ def identify(image):
 
     # 3. Read the collector number and re-rank
     t2 = time.perf_counter()
+    clip_margin = results[0]["score"] - results[1]["score"]   # CLIP's own confidence, before OCR reorders
     reading = read_number(card)
     by_id = {r["card_id"]: r for r in results}
     order, ocr_outcome = rerank([r["card_id"] for r in results], reading)
@@ -96,7 +97,6 @@ def identify(image):
     timing["ocr"] = (time.perf_counter() - t2) * 1000
 
     # 4. Decide how confident to be
-    margin = results[0]["score"] - results[1]["score"]
     number_matches = sum(
         1 for r in results
         if reading and printed_key(r["card_id"]) == (reading["number"], reading["total"])
@@ -111,14 +111,60 @@ def identify(image):
         status = "match"
         reason = f"collector number {reading['number']}/{reading['total']} matched one candidate"
         matches = results[:1]
-    elif ocr_outcome == "no reading" and margin >= CONFIDENT_MARGIN:
+    elif ocr_outcome == "no reading" and clip_margin >= CONFIDENT_MARGIN:
         status = "match"
-        reason = f"clear visual match (margin {margin:.3f})"
+        reason = f"clear visual match (margin {clip_margin:.3f})"
         matches = results[:1]
     else:
         status = "candidates"
-        reason = f"not certain ({ocr_outcome}, margin {margin:.3f}); showing closest matches"
+        reason = f"not certain ({ocr_outcome}, margin {clip_margin:.3f}); showing closest matches"
         matches = results[:TOP_K]
 
     timing["total"] = (time.perf_counter() - t0) * 1000
     return _result(status, reason, add_image_paths(matches), reading, flipped, timing)
+
+
+def main():
+    """Identify one card from the command line.
+
+    Usage, from the repo root:
+        python -m clarity.pipeline path/to/photo.jpg
+        python -m clarity.pipeline path/to/photo.jpg --json
+    """
+    import argparse
+    import json
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description="Identify a Pokémon card from a photo.")
+    parser.add_argument("image", type=Path, help="path to the photo")
+    parser.add_argument("--json", action="store_true", help="print the full result as JSON")
+    args = parser.parse_args()
+
+    if not args.image.exists():
+        parser.error(f"file not found: {args.image}")
+
+    result = identify(args.image)
+
+    if args.json:
+        print(json.dumps(result, indent=2, default=str))
+        return
+
+    print(f"\nStatus: {result['status']}")
+    print(f"Reason: {result['reason']}")
+    if result["flipped"]:
+        print("The card was upside down.")
+    if result["ocr"]:
+        o = result["ocr"]
+        print(f"OCR read: {o['number']}/{o['total']} (confidence {o['confidence']:.2f})")
+
+    if result["matches"]:
+        print()
+        for m in result["matches"]:
+            print(f"  {m['rank']}. {m['name']:<25} {m['set']:<28} {m['card_id']:<16} score {m['score']:.3f}")
+
+    t = result["timing_ms"]
+    print("\nTime: " + ", ".join(f"{stage} {ms:.0f} ms" for stage, ms in t.items()))
+
+
+if __name__ == "__main__":
+    main()
