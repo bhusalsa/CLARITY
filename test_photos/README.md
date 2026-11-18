@@ -2,7 +2,9 @@
 
 Real photos of Pokémon cards, used by `clarity/evaluation/` to measure how well CLARITY works. **Shared** by Samipya and Tiernan.
 
-**The photos themselves are not in Git.** They live in the team's shared Drive folder; download them into this folder to run an evaluation. `.jpg`, `.jpeg`, `.png` and `.heic` files here are ignored by Git. **`labels.csv` is tracked**, and it is the official record of which card each photo shows.
+**Status: not started.** No photos or `labels.csv` have been added yet. Until then, the evaluations use the TCG-AR real test set and the synthetic set (see the top-level README). The plan below still applies.
+
+**The photos themselves are not in Git.** They live in the team's shared Drive folder; download them into this folder to run an evaluation. `.jpg`, `.jpeg`, `.png` and `.heic` files here are ignored by Git. **`labels.csv` will be tracked**, and it will be the official record of which card each photo shows.
 
 ## Naming photos
 

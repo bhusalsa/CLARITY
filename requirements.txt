@@ -11,8 +11,11 @@ python-dotenv==1.2.4
 faiss-cpu==1.16.0  # vector search in search.py
 
 # Cropping (the full build, because pipeline.py uses cv2.imshow)
-opencv-python==5.0.0.93
+opencv-python-headless==5.0.0.93
 numpy==2.5.3
+
+# OCR (clarity/ocr/read_number.py)
+easyocr==1.7.2
 
 # Data pull and tests
 pandas==3.0.6

@@ -1,8 +1,15 @@
 # clarity/
 
-The CLARITY Python package: everything between "photo in" and "matching cards out". It is split into `cropping/` (Tiernan), `embedding/` (Samipya) and `evaluation/` (shared); the files at this level are shared and tie the two halves together.
+The CLARITY Python package: everything between "photo in" and "matching cards out". Import it from the repo root, for example `from clarity.embedding.search import search`.
 
-## Suggested files
+| Folder | What it does | Owner |
+|---|---|---|
+| `cropping/` | Find the card in a photo and produce an upright 600x825 crop (prototype) | Tiernan |
+| `embedding/` | CLIP model, encoder, FAISS index build and search | Samipya |
+| `ocr/` | Read the collector number and re-rank search candidates | Samipya |
+| `evaluation/` | Synthetic test set generator | Shared |
+
+## Suggested files (not written yet)
 
 | File | What it would do |
 |---|---|
