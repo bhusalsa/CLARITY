@@ -49,29 +49,20 @@ Run from the repo root:
 """
 
 import argparse
-from pathlib import Path
 
 import faiss
 import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
-from clarity.embedding.encoder import embed_images   # adjust to the file your functions live in
-
-ROOT = Path(__file__).resolve().parents[2]   # clarity/embedding/build_index.py -> repo root
-DATA = ROOT / "data"
-INDEX_DIR = DATA / "index"
-EMBEDDINGS_FILE = INDEX_DIR / "embeddings.npy"
-IDS_FILE = INDEX_DIR / "card_ids.parquet"
-FAISS_FILE = INDEX_DIR / "cards.faiss"
-
-BATCH_SIZE = 32
-DIM = 768
+from clarity.config import (BATCH_SIZE, CARDS, DATA, EMBED_DIM, EMBEDDINGS_FILE, FAISS_FILE,
+                            IDS_FILE, INDEX_DIR)
+from clarity.embedding.encoder import embed_images
 
 
 def load_catalog():
     """Return (paths, ids) for every card that has an image, in a fixed order."""
-    cards = pd.read_parquet(DATA / "cards.parquet")
+    cards = pd.read_parquet(CARDS)
     has_image = cards["local_image_path"].notna() & (cards["local_image_path"] != "")
     cards = cards[has_image].reset_index(drop=True)
     paths = [DATA / p for p in cards["local_image_path"]]
@@ -98,7 +89,7 @@ def saved_embeddings_match(ids):
 
 def build_faiss(embeddings):
     """Exact inner-product index; equals cosine similarity for normalized vectors."""
-    index = faiss.IndexFlatIP(DIM)
+    index = faiss.IndexFlatIP(EMBED_DIM)
     index.add(embeddings)
     return index
 
@@ -123,7 +114,7 @@ def main():
         pd.DataFrame({"id": ids}).to_parquet(IDS_FILE, index=False)
         print("Saved embeddings to", EMBEDDINGS_FILE)
 
-    assert embeddings.shape == (len(ids), DIM), f"Unexpected shape {embeddings.shape}"
+    assert embeddings.shape == (len(ids), EMBED_DIM), f"Unexpected shape {embeddings.shape}"
 
     # 2. FAISS index
     index = build_faiss(embeddings)

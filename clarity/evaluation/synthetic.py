@@ -4,19 +4,9 @@ import cv2
 import json
 from tqdm import tqdm
 from PIL import Image, ImageEnhance
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-DATA = ROOT / "data"
-INDEX_DIR = DATA / "index"
-EMBEDDINGS_FILE = INDEX_DIR / "embeddings.npy"
-IDS_FILE = INDEX_DIR / "card_ids.parquet"
-FAISS_FILE = INDEX_DIR / "cards.faiss"
-SYNTH_DIR = DATA / "synthetic"
-
-
-CARD_W, CARD_H = 600, 825
-SEED = 0
+# CARD_W, CARD_H and DATA are also imported from here by notebooks/eval_synthetic.ipynb
+from clarity.config import CARD_H, CARD_W, CARDS, DATA, SEED, SYNTH_DIR, SYNTH_QUERIES, SYNTH_SUBSET
 
 LEVELS = {
     "mild":   {"corner_shift": 0.03, "max_angle": 3,  "flip_chance": 0.0,
@@ -37,16 +27,15 @@ def make_rng(*parts):
 # Picking the card subset to use for testing card search
 def pick_subset(per_series = 100):
     #load the cards that have images
-    cards = pd.read_parquet(DATA / "cards.parquet")
+    cards = pd.read_parquet(CARDS)
     has_image = cards["local_image_path"].notna() & (cards["local_image_path"] != "")
     cards = cards[has_image].reset_index(drop=True)
 
     #shuffle the table then take the first 100 cards 
     sample = cards.sample(frac=1, random_state=SEED).groupby("series_id").head(per_series)
 
-    out_dir = DATA / "synthetic"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    sample.to_csv(out_dir / "test_subset.csv", index=False)   
+    SYNTH_DIR.mkdir(parents=True, exist_ok=True)
+    sample.to_csv(SYNTH_SUBSET, index=False)
   
     return sample
 
@@ -202,14 +191,14 @@ def build_set(levels=("mild", "medium", "harsh"), limit=None):
             rows.append(row)
 
     queries = pd.DataFrame(rows)
-    queries.to_csv(SYNTH_DIR / "queries.csv", index=False)
-    print(f"Saved {len(queries)} queries to {SYNTH_DIR / 'queries.csv'}")
+    queries.to_csv(SYNTH_QUERIES, index=False)
+    print(f"Saved {len(queries)} queries to {SYNTH_QUERIES}")
     return queries
 
 
 def load_queries():
     """Read queries.csv back, turning the corner and background text into lists again."""
-    queries = pd.read_csv(SYNTH_DIR / "queries.csv")
+    queries = pd.read_csv(SYNTH_QUERIES)
     queries["corners"] = queries["corners"].apply(json.loads)
     queries["background"] = queries["background"].apply(json.loads)
     return queries

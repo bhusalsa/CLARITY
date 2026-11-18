@@ -1,19 +1,13 @@
 """Search the saved FAISS index for the cards closest to an image embedding."""
 
 from functools import lru_cache
-from pathlib import Path
 
 import faiss
 import numpy as np
 import pandas as pd
 import torch
 
-ROOT = Path(__file__).resolve().parents[2]   # clarity/embedding/search.py -> repo root
-DATA = ROOT / "data"
-INDEX_DIR = DATA / "index"
-CARDS = DATA / "cards.parquet"
-IDS_FILE = INDEX_DIR / "card_ids.parquet"
-FAISS_FILE = INDEX_DIR / "cards.faiss"
+from clarity.config import CARDS, FAISS_FILE, IDS_FILE, ROOT, TOP_K  # ROOT is imported by notebooks
 
 
 @lru_cache(maxsize=1)
@@ -29,7 +23,7 @@ def load_index():
     return index, ids, cards
 
 
-def search(embedding, k=5):
+def search(embedding, k=TOP_K):
     """Return the k closest cards to an embedding, best first.
 
     `embedding` can be a torch tensor or numpy array of shape [768] or [1, 768].

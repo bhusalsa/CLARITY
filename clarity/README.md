@@ -9,9 +9,14 @@ The CLARITY Python package: everything between "photo in" and "matching cards ou
 | `ocr/` | Read the collector number and re-rank search candidates | Samipya |
 | `evaluation/` | Synthetic test set generator | Shared |
 
+## Files
+
+| File | What it does |
+|---|---|
+| `config.py` | One place for shared settings: data, index, synthetic and TCG-AR paths, the CLIP model name and sizes, card size (600x825), top-k (5), batch size (32) and seed (0). `DATA` can be moved with the `CLARITY_DATA_DIR` environment variable, as in `scripts/pull_tcgdex.py`. |
+
 ## Suggested files (not written yet)
 
 | File | What it would do |
 |---|---|
-| `config.py` | One place for shared settings: data and index paths, CLIP model name, crop size (600x825), and top-k (5). |
 | `pipeline.py` | End to end: run cropping on a photo, then search with the crop, and return the ranked matches or "no card found". |

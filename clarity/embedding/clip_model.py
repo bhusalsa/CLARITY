@@ -1,12 +1,10 @@
 import os
 from functools import lru_cache
-from pathlib import Path
 
 from dotenv import load_dotenv
 from transformers import CLIPModel, CLIPProcessor
 
-MODEL_NAME = "openai/clip-vit-large-patch14-336"
-ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
+from clarity.config import CLIP_INPUT_SIZE, CLIP_MODEL, DEVICE, ENV_PATH
 
 
 @lru_cache(maxsize=1)
@@ -15,11 +13,11 @@ def get_clip():
     load_dotenv(ENV_PATH)
     token = os.environ.get("HF_TOKEN")
 
-    model = CLIPModel.from_pretrained(MODEL_NAME, token=token).to("cuda")
+    model = CLIPModel.from_pretrained(CLIP_MODEL, token=token).to(DEVICE)
     model.eval()
-    processor = CLIPProcessor.from_pretrained(MODEL_NAME, token=token)
+    processor = CLIPProcessor.from_pretrained(CLIP_MODEL, token=token)
     # all of the scans are squashed into a sqare of size 336 (width) 
     # instead of the default central cropping of CLIP image Processing
     processor.image_processor.do_center_crop = False
-    processor.image_processor.size = {"height": 336, "width": 336}
+    processor.image_processor.size = {"height": CLIP_INPUT_SIZE, "width": CLIP_INPUT_SIZE}
     return model, processor

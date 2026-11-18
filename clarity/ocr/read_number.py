@@ -2,15 +2,13 @@
 
 import re
 from functools import lru_cache
-from pathlib import Path
 
 import cv2
 import numpy as np
 import pandas as pd
 import torch
 
-ROOT = Path(__file__).resolve().parents[2]   # clarity/ocr/read_number.py -> repo root
-DATA = ROOT / "data"
+from clarity.config import CARDS
 
 # "4/102", "025/198", "SV107/SV122", "TG05/TG30". O, I and L are allowed in the digit
 # part because OCR often reads 0 as O and 1 as I or L; they are fixed afterwards.
@@ -28,7 +26,7 @@ def get_reader():
 @lru_cache(maxsize=1)
 def load_cards():
     """The card table, indexed by id, for looking up each candidate's printed number."""
-    return pd.read_parquet(DATA / "cards.parquet").set_index("id")
+    return pd.read_parquet(CARDS).set_index("id")
 
 
 def normalize_number(value):
