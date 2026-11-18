@@ -1,0 +1,114 @@
+"""Read a card's collector number with OCR and use it to re-rank CLIP's candidates."""
+
+import re
+from functools import lru_cache
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pandas as pd
+import torch
+
+ROOT = Path(__file__).resolve().parents[2]   # clarity/ocr/read_number.py -> repo root
+DATA = ROOT / "data"
+
+# "4/102", "025/198", "SV107/SV122", "TG05/TG30". O, I and L are allowed in the digit
+# part because OCR often reads 0 as O and 1 as I or L; they are fixed afterwards.
+NUMBER_PATTERN = re.compile(r"([A-Z]{0,4})([0-9OIL]{1,3})\s*/\s*([A-Z]{0,4})([0-9OIL]{1,3})")
+DIGIT_FIXES = str.maketrans({"O": "0", "I": "1", "L": "1"})
+
+
+@lru_cache(maxsize=1)
+def get_reader():
+    """Load the OCR model once."""
+    import easyocr
+    return easyocr.Reader(["en"], gpu=torch.cuda.is_available())
+
+
+@lru_cache(maxsize=1)
+def load_cards():
+    """The card table, indexed by id, for looking up each candidate's printed number."""
+    return pd.read_parquet(DATA / "cards.parquet").set_index("id")
+
+
+def normalize_number(value):
+    """'004' -> '4', 'tg05' -> 'TG5', so padded and unpadded forms compare equal."""
+    s = str(value).strip().upper()
+    prefix = s.rstrip("0123456789")
+    digits = s[len(prefix):]
+    return prefix + (str(int(digits)) if digits else "")
+
+
+def printed_key(card_id):
+    """(number, set total) as printed on the card, from the card table."""
+    row = load_cards().loc[card_id]
+    total = row["set_card_count_official"]
+    return normalize_number(row["localId"]), (int(total) if pd.notna(total) else None)
+
+
+def bottom_strip(card_image, fraction=0.10, scale=3):
+    """Cut the bottom part of a flattened card and enlarge it for OCR."""
+    arr = np.array(card_image.convert("RGB"))
+    h = arr.shape[0]
+    strip = arr[int(h * (1 - fraction)):, :]
+    strip = cv2.resize(strip, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    return cv2.cvtColor(strip, cv2.COLOR_RGB2GRAY)
+
+
+def parse_number(text):
+    """Find a collector number in OCR text. Returns (number, total) or None."""
+    match = NUMBER_PATTERN.search(text.upper())
+    if not match:
+        return None
+    prefix, digits, total_prefix, total_digits = match.groups()
+    number = prefix + digits.translate(DIGIT_FIXES)
+    total = int(total_digits.translate(DIGIT_FIXES))
+    return normalize_number(number), total
+
+
+def read_number(card_image, min_confidence=0.3, fraction=0.10, scale=3):
+    """OCR the bottom of a flattened card and return its collector number.
+
+    Returns a dict with number, total, confidence and the raw text, or None.
+    """
+    strip = bottom_strip(card_image, fraction, scale)
+    results = get_reader().readtext(strip)            # list of (box, text, confidence)
+    results = [(text, conf) for _, text, conf in results if conf >= min_confidence]
+    results.sort(key=lambda r: r[1], reverse=True)
+
+    # Each piece of text on its own, most confident first
+    for text, conf in results:
+        parsed = parse_number(text)
+        if parsed:
+            return {"number": parsed[0], "total": parsed[1], "confidence": conf, "raw": text}
+
+    # OCR sometimes splits "4/102" into "4" and "/102", so also try all text joined
+    joined = " ".join(text for text, _ in results)
+    parsed = parse_number(joined)
+    if parsed:
+        mean_conf = float(np.mean([c for _, c in results])) if results else 0.0
+        return {"number": parsed[0], "total": parsed[1], "confidence": mean_conf, "raw": joined}
+    return None
+
+
+def rerank(candidates, reading):
+    """Move candidates whose printed number matches the reading to the front.
+
+    Keeps CLIP's order within each group. Returns (new order, what happened).
+    """
+    if reading is None:
+        return candidates, "no reading"
+
+    keys = {c: printed_key(c) for c in candidates}
+
+    full = [c for c in candidates if keys[c] == (reading["number"], reading["total"])]
+    if full:
+        rest = [c for c in candidates if c not in full]
+        return full + rest, "matched number and total"
+
+    by_number = [c for c in candidates if keys[c][0] == reading["number"]]
+    if by_number:
+        rest = [c for c in candidates if c not in by_number]
+        return by_number + rest, "matched number only"
+
+    return candidates, "no match"
