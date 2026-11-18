@@ -43,4 +43,4 @@ matches = search(embed_image("data/images/base1/base1-4.webp"), k=5)
 | `set` | Set name |
 | `score` | Cosine similarity (higher is a closer match) |
 
-**In progress:** the agreed handoff also includes `image_path`, the path to the reference card image under `data/`. `search()` doesn't return it yet.
+**In progress:** the agreed handoff also includes `image_path`, the path to the reference card image under `data/`. `search()` doesn't return it yet. `identify()` in `clarity/pipeline.py` adds it to its matches.

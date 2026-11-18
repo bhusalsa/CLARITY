@@ -56,3 +56,9 @@ TOP_K = 5                                       # matches shown to the user
 EVAL_K = 10                                     # candidates kept in evaluations and for OCR re-ranking
 BATCH_SIZE = 32                                 # images per embedding batch
 SEED = 0                                        # random seed for subsets and synthetic damage
+
+# --------------------------------------------------------------------------- pipeline decisions
+# Placeholders until calibrated on real photos (TCG-AR scores run about 0.6-0.75)
+MIN_SCORE = 0.55          # below this, the photo probably isn't a card in the catalog
+CONFIDENT_MARGIN = 0.02   # top-1 minus top-2 score needed for a confident visual answer
+MIN_OCR_CONFIDENCE = 0.5  # OCR readings below this aren't trusted to decide alone

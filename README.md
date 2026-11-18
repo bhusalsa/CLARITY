@@ -25,11 +25,11 @@
 
 - **Cropping (Tiernan):** `clarity/cropping/pipeline.py` is a prototype. It finds card outlines but doesn't warp or rotate the card yet, and it can't be imported yet (see `clarity/cropping/README.md`).
 - **OCR re-ranking:** `clarity/ocr/read_number.py` reads the collector number and re-ranks candidates. So far only its upper bound has been measured, assuming a perfect reading (see Results). Accuracy with real OCR readings hasn't been measured yet.
-- **Search output:** `search()` returns `rank`, `card_id`, `name`, `set` and `score`. `image_path` still needs adding to match the agreed handoff.
+- **End-to-end pipeline:** `identify()` in `clarity/pipeline.py` runs crop, search, OCR re-ranking and a final decision, and returns one match, a shortlist, or "not found". Its crop step is a placeholder until Tiernan's cropper is ready: it assumes the photo is already a cropped card and only resizes it. Its thresholds in `clarity/config.py` (`MIN_SCORE`, `CONFIDENT_MARGIN`, `MIN_OCR_CONFIDENCE`) are placeholders until calibrated on real photos.
+- **Search output:** `search()` returns `rank`, `card_id`, `name`, `set` and `score`. `identify()` adds `image_path` to its matches, as agreed in the handoff, but `search()` itself doesn't return it yet.
 
 **Planned**
 
-- `clarity/pipeline.py`: photo in, ranked matches or "no card found" out.
 - `app/`: a backend with one identify endpoint, and a web page to upload a photo.
 - `test_photos/`: our own labelled photos.
 - Price valuation and condition grading.
@@ -135,6 +135,21 @@ for match in search(embed_image("data/images/base1/base1-4.webp"), k=5):
     print(match)
 PY
 ```
+
+Or run the whole pipeline on an image. It accepts a file path, raw bytes or a PIL image, and tries the card both ways up:
+
+```bash
+python - <<'PY'
+from clarity.pipeline import identify
+
+result = identify("data/images/base1/base1-4.webp")
+print(result["status"], "-", result["reason"])
+for match in result["matches"]:
+    print(match)
+PY
+```
+
+`status` is `"match"` (one confident answer), `"candidates"` (up to five closest matches) or `"not_found"`. The result also includes the OCR reading, whether the card was upside down, and the time per stage.
 
 **4. Build the synthetic test set** (about 9 minutes, 2.7 GB):
 
@@ -272,6 +287,8 @@ The images belong to the paper's authors, and no data license is stated, so we u
 ```
 CLARITY/
 ├── clarity/                   # the Python package
+│   ├── pipeline.py            # identify(): photo in -> match, shortlist or "not found"
+│   ├── config.py              # shared paths, model settings and thresholds
 │   ├── cropping/              # find the card in a photo -> upright 600x825 crop (prototype)
 │   ├── embedding/             # CLIP model, encoder, FAISS index build, search
 │   ├── ocr/                   # read the collector number, re-rank candidates
