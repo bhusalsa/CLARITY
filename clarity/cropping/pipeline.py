@@ -44,58 +44,48 @@ def detect_card(image_path):
 
 
 def find_card(filename):
+    
     img = cv2.imread(filename)
+    if img is None:
+        raise ValueError(f"Could not load image: {filename}")
 
-    # get img shape
-    hh, ww = img.shape[:2]
-
-    # apply median filter to image to smooth background
+    # background smoothing
     median = cv2.medianBlur(img, 21)
+    thresh = cv2.inRange(median, (70, 70, 70), (200, 200, 200))
 
-    # threshold on the white color of cards 
-    low = (70,70,70)
-    high = (200,200,200)
-    thresh = cv2.inRange(median, low, high)
-
-    # apply morphology close to remove black regions inside the cards that touch the border
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT , (31,31))
+    
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (31, 31))
     morph = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel)
 
-    # get external contours
-    contours = cv2.findContours(morph, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    contours = contours[0] if len(contours) == 2 else contours[1]
+    contours, _ = cv2.findContours(morph, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-    cntr_img = img.copy()
-    i = 1
-    for c in contours:
-        # get area of contour and filter out small contours
-        area = cv2.contourArea(c)
-        if area < 5000:
-            continue
-        
-        # get bounding box of contour then
-        # filter out horizontal regions as the cards are more vertical than horizontal
-        x,y,w,h = cv2.boundingRect(c)
-        aspect = h/w
-        if aspect < 1:
-            continue
-            
-        # draw contours on copy of input
-        cv2.drawContours(cntr_img,[c],0,(255,0,0),4)
-    #cv2.drawContours(img, [card_contour], -1, (0, 255, 0), 3)
-    print("Card successfully detected!")
-            
-            # Display the result
-    #cv2.imshow("Detected Card", cntr_img)
-    #cv2.waitKey(0)
-    #cv2.destroyAllWindows()
     
-    # show images
-    cv2.imshow('thresh', thresh)
-    cv2.imshow('morph', morph)
-    cv2.imshow('contours', cntr_img)
-    cv2.waitKey(0)
+    best_contour = None
+    max_area = 5000
 
-# Run the function
-#detect_card("test_photos/image2.png")
-find_card("test_photos/image3.png")
+    for c in contours:
+        area = cv2.contourArea(c)
+        if area > max_area:
+            x, y, w, h = cv2.boundingRect(c)
+            if (h / w) >= 1.0:  
+                max_area = area
+                best_contour = (x, y, w, h)
+
+    if best_contour is None:
+        print("No card detected.")
+        return None
+
+    x, y, w, h = best_contour
+    cropped = img[y : y + h, x : x + w]
+    cropped = cv2.resize(cropped, (600, 825), interpolation=cv2.INTER_AREA)
+
+    return cropped
+    
+    
+
+
+
+#find_card("test_photos/image2.png")
+cv2.imshow("Detected Card", find_card("test_photos/image3.png"))
+cv2.waitKey(0)
+cv2.destroyAllWindows()
