@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Flask + Fetch Example</title>
+</head>
+<body>
+    <input type="text" id="userInput" placeholder="Enter some text...">
+    <button onclick="sendData()">Send to Flask</button>
+    <p id="responseOutput"></p>
+
+    <script>
+        async function sendData() {
+            const inputVal = document.getElementById("userInput").value;
+
+            try {
+                const response = await fetch("/api/process", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({ text: inputVal })
+                });
+
+                const result = await response.json();
+                document.getElementById("responseOutput").innerText = result.reply;
+            } catch (error) {
+                console.error("Error:", error);
+            }
+        }
+    </script>
+</body>
+</html>
