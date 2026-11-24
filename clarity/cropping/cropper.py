@@ -43,11 +43,16 @@ def detect_card(image_path):
 
 
 
-def find_card(filename):
+def find_card(image_bytes):
     
-    img = cv2.imread(filename)
+    if hasattr(image_bytes, "read"):
+        image_bytes = image_bytes.read()
+
+    np_arr = np.frombuffer(image_bytes, np.uint8)
+    img = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
+
     if img is None:
-        raise ValueError(f"Could not load image: {filename}")
+        raise ValueError("Could not decode image from the provided byte stream.")
 
     # background smoothing
     median = cv2.medianBlur(img, 21)
@@ -86,6 +91,6 @@ def find_card(filename):
 
 
 #find_card("test_photos/image2.png")
-cv2.imshow("Detected Card", find_card("test_photos/image3.png"))
-cv2.waitKey(0)
-cv2.destroyAllWindows()
+#cv2.imshow("Detected Card", find_card("test_photos/image3.png"))
+#cv2.waitKey(0)
+#cv2.destroyAllWindows()

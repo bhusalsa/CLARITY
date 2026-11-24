@@ -1,5 +1,9 @@
 import io
+import sys
+from pathlib import Path
 from flask import Flask, jsonify, render_template, request, send_file
+#sys.path.append(str(Path(__file__).resolve().parent))
+from clarity.cropping.cropper import find_card
 
 app = Flask(__name__, template_folder="../frontend/templates")
 
@@ -25,12 +29,15 @@ def upload_image():
         return jsonify({"error": "Please upload a valid PNG file"}), 400
 
     # Read the uploaded file into an in-memory byte stream
+    
+    #This is the image the user uploaded
+    #Send it into the pipeline
     img_bytes = io.BytesIO(file.read())
     img_bytes.seek(0)
 
-    
+    #update this array with the guesses
     guess[0] = "uploaded"
-    # Send the binary image back to the browser
+    
     
     return send_file(img_bytes, mimetype="image/png")
 
