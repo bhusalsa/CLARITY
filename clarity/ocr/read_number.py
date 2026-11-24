@@ -126,8 +126,9 @@ def ocr_texts(card_image, fraction=0.10, scale=3):
     return normal + digits
 
 def clean(text):
-    """Uppercase, fix common confusions, and remove spaces."""
-    return text.upper().translate(CONFUSIONS).replace(" ", "")
+    """Uppercase, fix common confusions, and remove spaces around a slash."""
+    text = text.upper().translate(CONFUSIONS)
+    return re.sub(r"\s*/\s*", "/", text)
 
 
 def number_variants(card_id):
@@ -142,16 +143,31 @@ def number_variants(card_id):
 
 def verify_candidates(card_image, candidates):
     """Return the candidates whose number and total appear in the OCR text, in CLIP order,
-    plus the cleaned text for debugging."""
-    text = clean(" ".join(ocr_texts(card_image)))
-    found = [c for c in candidates if any(v in text for v in number_variants(c))]
-    return found, text
+    plus the cleaned text for debugging.
 
-def rerank_verified(card_image, candidates):
-    """Move candidates whose number appears in the OCR text to the front, in CLIP order."""
-    found, _ = verify_candidates(card_image, candidates)
+    Each OCR piece is checked on its own, and a variant only counts if no digit touches it
+    on either side, so "2/106" doesn't match inside "12/106" or "2/1060", and pieces
+    aren't joined into numbers that were never printed.
+    """
+    pieces = [clean(t) for t in ocr_texts(card_image)]
+
+    def appears(variant):
+        pattern = rf"(?<![0-9]){re.escape(variant)}(?![0-9])"
+        return any(re.search(pattern, piece) for piece in pieces)
+
+    found = [c for c in candidates if any(appears(v) for v in number_variants(c))]
+    return found, " | ".join(pieces)
+
+def order_by_found(candidates, found):
+    """Put the OCR-verified candidates first, in CLIP order. Returns (new order, outcome)."""
     if not found:
         return candidates, "no match"
     rest = [c for c in candidates if c not in found]
     outcome = "one candidate matched" if len(found) == 1 else "several matched"
     return found + rest, outcome
+
+
+def rerank_verified(card_image, candidates):
+    """Move candidates whose number appears in the OCR text to the front, in CLIP order."""
+    found, _ = verify_candidates(card_image, candidates)
+    return order_by_found(candidates, found)

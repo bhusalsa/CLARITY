@@ -19,8 +19,8 @@ from clarity.pipeline import crop_card
 
 import clarity.ocr.read_number as ocr
 import clarity.pipeline as pipeline
-from clarity.config import (CARD_SIZE, CONFIDENT_MARGIN, DATA, FAISS_FILE, MIN_OCR_CONFIDENCE,
-                            MIN_SCORE, TCGAR_DIR, TOP_K)
+from clarity.config import (CARD_SIZE, CARDS, CONFIDENT_MARGIN, DATA, FAISS_FILE, MIN_SCORE,
+                            TCGAR_DIR, TOP_K)
 
 RESULT_KEYS = {"status", "reason", "matches", "ocr", "flipped", "timing_ms"}
 MATCH_KEYS = {"rank", "card_id", "name", "set", "score", "image_path"}
@@ -34,31 +34,26 @@ def candidates(scores):
             for i, s in enumerate(scores, start=1)]
 
 
-def reading(number, total, confidence=0.9):
-    return {"number": number, "total": total, "confidence": confidence, "raw": f"{number}/{total}"}
-
-
 @pytest.fixture
 def fake(monkeypatch):
-    """Replace search and OCR with fixed answers. Returns a function to set them."""
+    """Replace search and OCR with fixed answers. Returns a function to set them.
+
+    `found` is the list of candidate ids whose collector number OCR "saw" on the card;
+    the real re-ranking (order_by_found) and decision logic still run.
+    """
     calls = {"search": 0, "ocr": 0}
 
-    def setup(results, ocr_reading=None, printed=None, flipped=False):
-        # Printed (number, total) per card; by default card-i is number i of 100
-        printed = printed or {r["card_id"]: (str(r["rank"]), 100) for r in results}
-
+    def setup(results, found=(), ocr_text="", flipped=False):
         def fake_orientation(card):
             calls["search"] += 1
             return card, [dict(r) for r in results], flipped
 
-        def fake_read(card):
+        def fake_verify(card, candidate_ids):
             calls["ocr"] += 1
-            return ocr_reading
+            return [c for c in candidate_ids if c in found], ocr_text
 
         monkeypatch.setattr(pipeline, "best_orientation", fake_orientation)
-        monkeypatch.setattr(pipeline, "read_number", fake_read)
-        monkeypatch.setattr(pipeline, "printed_key", printed.__getitem__)
-        monkeypatch.setattr(ocr, "printed_key", printed.__getitem__)   # used inside rerank()
+        monkeypatch.setattr(pipeline, "verify_candidates", fake_verify)
         monkeypatch.setattr(pipeline, "add_image_paths",
                             lambda ms: [m | {"image_path": f"images/{m['card_id']}.webp"} for m in ms])
         return calls
@@ -122,72 +117,55 @@ def test_low_score_is_not_found_and_skips_ocr(fake, photo):
     assert calls["ocr"] == 0
 
 
-def test_ocr_number_and_total_decide_the_match(fake, photo):
-    # CLIP ranks card-1 first, but OCR reads card-3's number and set total
-    fake(candidates([0.90, 0.89, 0.88, 0.87, 0.86]), ocr_reading=reading("3", 100))
+def test_one_candidate_matched_is_moved_first_and_is_a_match(fake, photo):
+    # CLIP ranks card-1 first, but OCR finds only card-3's collector number
+    fake(candidates([0.90, 0.89, 0.88, 0.87, 0.86]), found=["card-3"], ocr_text="3/100")
 
     result = pipeline.identify(photo)
 
     assert result["status"] == "match"
+    assert "OCR confirmed" in result["reason"]
     assert [m["card_id"] for m in result["matches"]] == ["card-3"]
     assert result["matches"][0]["rank"] == 1
-    assert result["ocr"]["number"] == "3"
+    assert result["ocr"] == {"text": "3/100", "outcome": "one candidate matched"}
 
 
-def test_low_ocr_confidence_gives_candidates(fake, photo):
-    low = MIN_OCR_CONFIDENCE - 0.1
-    fake(candidates([0.90, 0.89, 0.88, 0.87, 0.86]), ocr_reading=reading("3", 100, confidence=low))
-
-    result = pipeline.identify(photo)
-
-    assert result["status"] == "candidates"
-    assert result["matches"][0]["card_id"] == "card-3"      # still re-ranked to the front
-
-
-def test_ocr_matching_two_printings_gives_candidates(fake, photo):
-    results = candidates([0.90, 0.89, 0.88, 0.87, 0.86])
-    printed = {"card-1": ("4", 102), "card-2": ("4", 102), "card-3": ("7", 102),
-               "card-4": ("8", 102), "card-5": ("9", 102)}
-    fake(results, ocr_reading=reading("4", 102), printed=printed)
+def test_several_matched_keeps_only_those_in_clip_order(fake, photo):
+    # Two printings share the number OCR found; CLIP ranked them 4th and 2nd
+    fake(candidates([0.90, 0.89, 0.88, 0.87, 0.86]), found=["card-4", "card-2"], ocr_text="4/102")
 
     result = pipeline.identify(photo)
 
     assert result["status"] == "candidates"
-    assert {m["card_id"] for m in result["matches"][:2]} == {"card-1", "card-2"}
+    assert [m["card_id"] for m in result["matches"]] == ["card-2", "card-4"]
+    assert [m["rank"] for m in result["matches"]] == [1, 2]
+    assert result["ocr"]["outcome"] == "several matched"
 
 
-def test_clear_visual_margin_without_ocr_is_a_match(fake, photo):
-    fake(candidates([0.90, 0.90 - CONFIDENT_MARGIN - 0.01, 0.80]), ocr_reading=None)
+def test_no_match_with_clear_visual_margin_is_a_match(fake, photo):
+    fake(candidates([0.90, 0.90 - CONFIDENT_MARGIN - 0.01, 0.80]), found=[], ocr_text="77/100")
 
     result = pipeline.identify(photo)
 
     assert result["status"] == "match"
     assert [m["card_id"] for m in result["matches"]] == ["card-1"]
+    assert result["ocr"] == {"text": "77/100", "outcome": "no match"}
 
 
-def test_small_visual_margin_without_ocr_gives_top_k_candidates(fake, photo):
+def test_no_match_with_small_visual_margin_gives_top_k_candidates(fake, photo):
     scores = [0.900, 0.899, 0.898, 0.897, 0.896, 0.895, 0.894, 0.893, 0.892, 0.891]
-    fake(candidates(scores), ocr_reading=None)
+    fake(candidates(scores), found=[])
 
     result = pipeline.identify(photo)
 
     assert result["status"] == "candidates"
-    assert len(result["matches"]) == TOP_K
+    assert [m["card_id"] for m in result["matches"]] == [f"card-{i}" for i in range(1, TOP_K + 1)]
     assert [m["rank"] for m in result["matches"]] == list(range(1, TOP_K + 1))
-
-
-def test_ocr_reading_with_no_matching_candidate_gives_candidates(fake, photo):
-    # A clear visual margin, but OCR read a number none of the candidates has
-    fake(candidates([0.95, 0.80, 0.79]), ocr_reading=reading("77", 100))
-
-    result = pipeline.identify(photo)
-
-    assert result["status"] == "candidates"
-    assert result["matches"][0]["card_id"] == "card-1"
+    assert result["ocr"]["outcome"] == "no match"
 
 
 def test_result_has_agreed_fields(fake, photo):
-    fake(candidates([0.95, 0.80]), ocr_reading=None, flipped=True)
+    fake(candidates([0.95, 0.80]), flipped=True)
 
     result = pipeline.identify(photo)
 
@@ -196,6 +174,26 @@ def test_result_has_agreed_fields(fake, photo):
     assert set(result["timing_ms"]) == {"crop", "search", "ocr", "total"}
     for match in result["matches"]:
         assert set(match) == MATCH_KEYS
+
+
+# --------------------------------------------------------------------------- verify_candidates
+
+needs_cards = pytest.mark.skipif(not CARDS.exists(), reason="needs data/cards.parquet")
+
+
+@needs_cards
+@pytest.mark.parametrize("pieces, expected", [
+    (["2/106"], ["dp4-2"]),                    # Cresselia 2/106, not dp5-2 (2/100)
+    (["CRESSELIA", "2 / 106"], ["dp4-2"]),     # spaces around the slash, extra text piece
+    (["12/106"], []),                          # a longer number must not match 2/106
+])
+def test_verify_candidates_matches_whole_numbers(monkeypatch, pieces, expected):
+    monkeypatch.setattr(ocr, "ocr_texts", lambda card_image: pieces)
+
+    found, text = ocr.verify_candidates(None, ["dp4-2", "dp5-2"])
+
+    assert found == expected
+    assert isinstance(text, str)
 
 
 # --------------------------------------------------------------------------- end to end

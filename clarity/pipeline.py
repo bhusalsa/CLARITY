@@ -7,11 +7,11 @@ from clarity.cropping.cropper import find_card
 from PIL import Image
 
 from clarity.config import (
-    CARD_SIZE, CONFIDENT_MARGIN, EVAL_K, MIN_OCR_CONFIDENCE, MIN_SCORE, TOP_K,
+    CARD_SIZE, CONFIDENT_MARGIN, EVAL_K, MIN_SCORE, TOP_K,
 )
 from clarity.embedding.encoder import embed_pil_images
 from clarity.embedding.search import load_index, search
-from clarity.ocr.read_number import printed_key, read_number, rerank
+from clarity.ocr.read_number import order_by_found, verify_candidates
 
 
 def load_image(image):
@@ -74,7 +74,8 @@ def identify(image):
       reason:    short explanation of the decision
       matches:   list of {rank, card_id, name, set, score, image_path}
                  (1 item for "match", up to TOP_K for "candidates", empty for "not_found")
-      ocr:       what OCR read, or None
+      ocr:       {"text": cleaned OCR pieces joined by " | ", "outcome": "one candidate
+                 matched", "several matched" or "no match"}, or None if OCR didn't run
       flipped:   whether the card was upside down
       timing_ms: time per stage
     """
@@ -95,40 +96,38 @@ def identify(image):
         reason = f"best score {results[0]['score']:.3f} is below {MIN_SCORE}"
         return _result("not_found", reason, [], None, flipped, timing, crop_used)
 
-    # 3. Read the collector number and re-rank
+    # 3. Look for each candidate's collector number in the OCR text, and re-rank.
+    # One OCR pass; order_by_found is the same rule rerank_verified uses.
     t2 = time.perf_counter()
     clip_margin = results[0]["score"] - results[1]["score"]   # CLIP's own confidence, before OCR reorders
-    reading = read_number(card)
+    ids = [r["card_id"] for r in results]
+    found, ocr_text = verify_candidates(card, ids)
+    order, ocr_outcome = order_by_found(ids, found)
     by_id = {r["card_id"]: r for r in results}
-    order, ocr_outcome = rerank([r["card_id"] for r in results], reading)
     results = [by_id[c] for c in order]
-    for i, r in enumerate(results, start=1):
-        r["rank"] = i
+    reading = {"text": ocr_text, "outcome": ocr_outcome}
     timing["ocr"] = (time.perf_counter() - t2) * 1000
 
     # 4. Decide how confident to be
-    number_matches = sum(
-        1 for r in results
-        if reading and printed_key(r["card_id"]) == (reading["number"], reading["total"])
-    )
-    ocr_decides = (
-        ocr_outcome == "matched number and total"
-        and number_matches == 1
-        and reading["confidence"] >= MIN_OCR_CONFIDENCE
-    )
-
-    if ocr_decides:
+    if ocr_outcome == "one candidate matched":
         status = "match"
-        reason = f"collector number {reading['number']}/{reading['total']} matched one candidate"
+        reason = f"OCR confirmed {results[0]['card_id']}: its collector number is on the card"
         matches = results[:1]
-    elif ocr_outcome == "no reading" and clip_margin >= CONFIDENT_MARGIN:
+    elif ocr_outcome == "several matched":
+        status = "candidates"
+        reason = f"OCR found the collector number of {len(found)} candidates; showing those"
+        matches = results[:min(len(found), TOP_K)]
+    elif clip_margin >= CONFIDENT_MARGIN:
         status = "match"
-        reason = f"clear visual match (margin {clip_margin:.3f})"
+        reason = f"clear visual match (margin {clip_margin:.3f}); OCR matched no candidate"
         matches = results[:1]
     else:
         status = "candidates"
-        reason = f"not certain ({ocr_outcome}, margin {clip_margin:.3f}); showing closest matches"
+        reason = f"not certain (OCR matched no candidate, margin {clip_margin:.3f}); showing closest matches"
         matches = results[:TOP_K]
+
+    for i, m in enumerate(matches, start=1):
+        m["rank"] = i
 
     timing["total"] = (time.perf_counter() - t0) * 1000
     return _result(status, reason, add_image_paths(matches), reading, flipped, timing, crop_used)
@@ -165,7 +164,7 @@ def main():
         print("The card was upside down.")
     if result["ocr"]:
         o = result["ocr"]
-        print(f"OCR read: {o['number']}/{o['total']} (confidence {o['confidence']:.2f})")
+        print(f"OCR: {o['outcome']} (text: {o['text'] or 'none'})")
 
     if result["matches"]:
         print()
