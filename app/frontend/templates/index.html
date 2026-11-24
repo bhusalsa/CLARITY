@@ -9,6 +9,7 @@
     <button onclick="uploadImage()">Upload & Display</button>
     <p id="statusOutput"></p>
     <img id="returnedImage" alt="Returned PNG" style="display:none; max-width: 500px; margin-top: 10px;">
+    <p id="ML Guess"></p>
 
     <script>
         async function uploadImage() {
@@ -41,13 +42,24 @@
                 const imageBlob = await response.blob();
                 const imageObjectURL = URL.createObjectURL(imageBlob);
 
+
+                
+
                 imgElement.src = imageObjectURL;
                 imgElement.style.display = "block";
                 statusOutput.innerText = "Image returned from Flask:";
+                
+                fetchString()
+
             } catch (error) {
                 console.error("Error:", error);
                 statusOutput.innerText = "An error occurred.";
             }
+        }
+        async function fetchString() {
+            const response = await fetch("/api/message");
+            const data = await response.json();
+            document.getElementById("ML Guess").innerText = data.message;
         }
     </script>
 </body>
