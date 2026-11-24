@@ -182,14 +182,16 @@ def is_jpeg_data_url(value):
 
 
 def test_debug_true_returns_every_step(fake, photo, monkeypatch):
-    monkeypatch.setattr(pipeline, "crop_card", lambda p: (p.resize(CARD_SIZE), None))   # cropper "worked"
+    monkeypatch.setattr(pipeline, "crop_card",                                         # cropper "worked"
+                        lambda p, debug=False: (p.resize(CARD_SIZE), None, None) if debug
+                        else (p.resize(CARD_SIZE), None))
     fake(candidates([0.90, 0.80, 0.70]), found=["card-2"], ocr_text="2/100")
 
     result = pipeline.identify(photo, debug=True)
 
     assert set(result) == RESULT_KEYS | {"debug"}
     d = result["debug"]
-    assert set(d) == {"photo", "crop", "views", "card", "clip_margin", "candidates", "ocr_strip"}
+    assert set(d) == {"photo", "crop", "cropper", "views", "card", "clip_margin", "candidates", "ocr_strip"}
     for key in ("photo", "crop", "card"):
         assert is_jpeg_data_url(d[key]["thumb"]) and is_jpeg_data_url(d[key]["large"])
     assert len(d["views"]) == 1 and d["views"][0]["winner"] is True
@@ -210,6 +212,36 @@ def test_debug_false_has_no_debug_key(fake, photo):
 
     assert "debug" not in result
     assert set(result) == RESULT_KEYS
+
+
+# --------------------------------------------------------------------------- cropper
+
+def test_find_card_debug_flag_keeps_the_crop_and_adds_steps():
+    import cv2
+    import numpy as np
+    from clarity.cropping.cropper import find_card
+
+    img = np.zeros((500, 600, 3), np.uint8)
+    img[50:350, 100:300] = 128                          # a mid-gray "card", taller than wide
+    data = cv2.imencode(".png", img)[1].tobytes()
+    expected = cv2.resize(img[50:350, 100:300], (600, 825), interpolation=cv2.INTER_AREA)
+
+    plain = find_card(data)
+    crop, steps = find_card(data, debug=True)
+
+    assert np.array_equal(plain, expected)               # debug=False: same crop as always
+    assert np.array_equal(crop, plain)                   # debug=True doesn't change the crop
+    assert set(steps) == {"blurred", "mask", "closed", "contours", "box", "candidates"}
+    for key in ("blurred", "contours", "box"):
+        assert steps[key].shape == img.shape
+    assert steps["mask"].shape == steps["closed"].shape == img.shape[:2]
+    kept = [c for c in steps["candidates"] if c["kept"]]
+    assert [(c["x"], c["y"], c["w"], c["h"]) for c in kept] == [(100, 50, 200, 300)]
+
+    dark = cv2.imencode(".png", np.zeros((300, 300, 3), np.uint8))[1].tobytes()
+    assert find_card(dark) is None
+    crop, steps = find_card(dark, debug=True)
+    assert crop is None and not any(c["kept"] for c in steps["candidates"])
 
 
 # --------------------------------------------------------------------------- verify_candidates

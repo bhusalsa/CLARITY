@@ -28,24 +28,31 @@ def load_image(image):
     return Image.open(image).convert("RGB")
 
 
-def crop_card(photo):
+def crop_card(photo, debug=False):
     """Crop with Tiernan's cropper, falling back to the whole photo if it finds nothing.
 
     Returns (card, note): card is an RGB PIL image of CARD_SIZE, and note is None when
     the cropper worked, or "full photo" when the fallback was used.
+    With debug=True, returns (card, note, steps), steps being the cropper's intermediate
+    images and candidates (None if the image couldn't be decoded).
     """
     buffer = io.BytesIO()
     photo.save(buffer, format="PNG")
+    steps = None
     try:
-        cropped = find_card(buffer.getvalue())
+        if debug:
+            cropped, steps = find_card(buffer.getvalue(), debug=True)
+        else:
+            cropped = find_card(buffer.getvalue())
     except ValueError:
         cropped = None
 
     if cropped is None:
-        return photo.resize(CARD_SIZE), "full photo"
-
-    rgb = cv2.cvtColor(cropped, cv2.COLOR_BGR2RGB)     # OpenCV gives BGR; the encoder needs RGB
-    return Image.fromarray(rgb).resize(CARD_SIZE), None
+        card, note = photo.resize(CARD_SIZE), "full photo"
+    else:
+        rgb = cv2.cvtColor(cropped, cv2.COLOR_BGR2RGB)     # OpenCV gives BGR; the encoder needs RGB
+        card, note = Image.fromarray(rgb).resize(CARD_SIZE), None
+    return (card, note, steps) if debug else (card, note)
 
 
 def best_view(views, return_all=False):
@@ -102,13 +109,29 @@ def _sizes(image):
     return {"thumb": _data_url(image, THUMB_SIDE), "large": _data_url(image, LARGE_SIDE)}
 
 
-def _debug(photo, crop, searched, winner, card, clip_results, ocr=None):
+CROPPER_STEPS = ("blurred", "mask", "closed", "contours", "box")
+
+
+def _cropper_debug(steps):
+    """The cropper's stage images (BGR or single-channel NumPy) as data URLs, plus its candidates."""
+    if steps is None:
+        return None
+    images = {}
+    for name in CROPPER_STEPS:
+        arr = steps[name]
+        rgb = cv2.cvtColor(arr, cv2.COLOR_GRAY2RGB if arr.ndim == 2 else cv2.COLOR_BGR2RGB)
+        images[name] = _sizes(Image.fromarray(rgb))
+    return {"images": images, "candidates": steps["candidates"]}
+
+
+def _debug(photo, crop, searched, winner, card, clip_results, ocr=None, cropper_steps=None):
     """Everything the "Behind the scenes" page shows, built after timing has stopped."""
     win_label, win_flipped = winner
     clip_margin = clip_results[0]["score"] - clip_results[1]["score"] if len(clip_results) > 1 else None
     return {
         "photo": _sizes(photo),
         "crop": _sizes(crop) if crop is not None else None,
+        "cropper": _cropper_debug(cropper_steps),
         "views": [{
             "label": label,
             "flipped": flipped,
@@ -145,7 +168,10 @@ def identify(image, debug=False):
 
     # 1. Crop, keeping the full photo as an alternative
     photo = load_image(image)
-    card, crop_note = crop_card(photo)
+    if debug:
+        card, crop_note, cropper_steps = crop_card(photo, debug=True)
+    else:
+        card, crop_note = crop_card(photo)
     cropper_output = card if crop_note is None else None
     views = [("full photo", photo.resize(CARD_SIZE))]
     if crop_note is None:                       # the cropper found something
@@ -166,7 +192,7 @@ def identify(image, debug=False):
         result = _result("not_found", reason, [], None, flipped, timing, crop_used)
         if debug:
             result["debug"] = _debug(photo, cropper_output, searched, (crop_used, flipped),
-                                     card, clip_results)
+                                     card, clip_results, cropper_steps=cropper_steps)
         return result
 
     # 3. Look for each candidate's collector number in the OCR text, and re-rank.
@@ -209,7 +235,7 @@ def identify(image, debug=False):
         ocr = {"image": _data_url(strip),
                "text": ocr_text, "found": found, "outcome": ocr_outcome}
         result["debug"] = _debug(photo, cropper_output, searched, (crop_used, flipped),
-                                 card, clip_results, ocr)
+                                 card, clip_results, ocr, cropper_steps)
     return result
 
 

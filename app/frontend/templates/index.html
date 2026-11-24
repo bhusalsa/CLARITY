@@ -31,6 +31,10 @@
     .figs { display: flex; gap: 1.2rem; flex-wrap: wrap; align-items: flex-start; }
     figure { margin: 0; text-align: center; font-size: .85rem; }
     figure img { max-height: 200px; max-width: 200px; border: 2px solid #999; border-radius: 6px; display: block; margin: 0 auto .3rem; }
+    .cropper-steps figure { width: 150px; }
+    .cropper-steps figure img { max-width: 150px; max-height: 150px; }
+    .cropper-steps figcaption { font-size: .75rem; }
+    .crop-table { width: auto; margin-top: .3rem; }
     .view { padding: .5rem; border: 3px solid transparent; border-radius: 8px; }
     .view.winner { border-color: #0a7a2f; background: #e5f6ea; }
     .badge { display: inline-block; background: #0a7a2f; color: #fff; border-radius: 4px; padding: 0 .4rem; font-weight: 700; }
@@ -72,7 +76,9 @@
       <button id="bts-toggle">Hide</button>
     </header>
     <div id="bts-body">
-      <div class="step"><h3><span class="num">1</span>Photo and crop</h3><div id="step1" class="figs"></div></div>
+      <div class="step"><h3><span class="num">1</span>Cropper, step by step</h3>
+        <div id="step1" class="figs cropper-steps"></div>
+        <div id="step1-table"></div></div>
       <div class="step"><h3><span class="num">2</span>Views searched</h3>
         <p class="note">Each view is searched upright and turned 180°. The view with the best top-1 score is kept.</p>
         <div id="step2" class="figs"></div></div>
@@ -151,12 +157,33 @@
     function showBehindTheScenes(data) {
       const d = data.debug;
 
-      // 1. Photo and crop
-      document.getElementById("step1").innerHTML = `
-        <figure>${zoomImg(d.photo.thumb, d.photo.large, "Uploaded photo")}<figcaption>Uploaded photo</figcaption></figure>
-        ${d.crop
-          ? `<figure>${zoomImg(d.crop.thumb, d.crop.large, "Cropper output (600×825)")}<figcaption>Cropper output</figcaption></figure>`
-          : `<p class="note">The cropper found nothing, so the full photo is used.</p>`}`;
+      // 1. Cropper, step by step
+      const CROP_STEPS = [
+        ["blurred",  "Blurred",     "Median blur removes detail, keeping large regions"],
+        ["mask",     "Gray mask",   "Keep mid-gray pixels (70–200 on every channel)"],
+        ["closed",   "Closed mask", "Fill holes so the region is one blob"],
+        ["contours", "Candidates",  "Every blob found: green = chosen, orange = too small, red = too wide, gray = smaller than chosen"],
+        ["box",      "Chosen box",  "Upright bounding box of the chosen blob"],
+      ];
+      const fig = (img, title, caption) =>
+        `<figure>${zoomImg(img.thumb, img.large, `${title}: ${caption}`)}<figcaption><strong>${esc(title)}</strong><br>${esc(caption)}</figcaption></figure>`;
+      const c = d.cropper;
+      document.getElementById("step1").innerHTML =
+        fig(d.photo, "Uploaded photo", "What the cropper starts from") +
+        (c ? CROP_STEPS.map(([key, title, caption]) => fig(c.images[key], title, caption)).join("") : "") +
+        (d.crop
+          ? fig(d.crop, "Crop", "The box cut out and resized to 600×825")
+          : `<p class="note"><strong>Nothing kept, using the full photo.</strong></p>`);
+
+      const kept = cand => cand.kept ? "<strong>kept</strong>" : esc(cand.why_rejected);
+      const big = c ? c.candidates.filter(cand => cand.area > 5000 || cand.kept) : [];
+      const small = c ? c.candidates.length - big.length : 0;
+      document.getElementById("step1-table").innerHTML = !c ? "" : `
+        <p>Blobs found: <strong>${c.candidates.length}</strong>${small ? ` (${small} too small to list, area ≤ 5000)` : ""}</p>
+        ${big.length ? `<table class="crop-table"><tr><th>Area</th><th>Size (w × h)</th><th>Position (x, y)</th><th>Result</th></tr>
+          ${big.sort((a, b) => b.area - a.area).map(cand => `<tr class="${cand.kept ? "found" : ""}">
+            <td>${Math.round(cand.area).toLocaleString()}</td><td>${cand.w} × ${cand.h}</td>
+            <td>${cand.x}, ${cand.y}</td><td>${kept(cand)}</td></tr>`).join("")}</table>` : ""}`;
 
       // 2. Views searched
       document.getElementById("step2").innerHTML = d.views.map(v => {
