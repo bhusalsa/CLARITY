@@ -1,70 +1,3 @@
-<!-- <!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <title>Flask + Return PNG Example</title>
-</head>
-<body>
-    <input type="file" id="imageInput" accept="image/png">
-    <button onclick="uploadImage()">Upload & Display</button>
-    <p id="statusOutput"></p>
-    <img id="returnedImage" alt="Returned PNG" style="display:none; max-width: 500px; margin-top: 10px;">
-    <p id="ML Guess"></p>
-
-    <script>
-        async function uploadImage() {
-            const fileInput = document.getElementById("imageInput");
-            const statusOutput = document.getElementById("statusOutput");
-            const imgElement = document.getElementById("returnedImage");
-            const file = fileInput.files[0];
-
-            if (!file) {
-                statusOutput.innerText = "Please select a PNG file first.";
-                return;
-            }
-
-            const formData = new FormData();
-            formData.append("image", file);
-
-            try {
-                const response = await fetch("/api/upload", {
-                    method: "POST",
-                    body: formData
-                });
-
-                if (!response.ok) {
-                    const err = await response.json();
-                    statusOutput.innerText = err.error || "Upload failed";
-                    return;
-                }
-
-                // Convert the binary response into a Blob and create an object URL
-                const imageBlob = await response.blob();
-                const imageObjectURL = URL.createObjectURL(imageBlob);
-
-
-                
-
-                imgElement.src = imageObjectURL;
-                imgElement.style.display = "block";
-                statusOutput.innerText = "Image returned from Flask:";
-                
-                fetchString()
-
-            } catch (error) {
-                console.error("Error:", error);
-                statusOutput.innerText = "An error occurred.";
-            }
-        }
-        async function fetchString() {
-            const response = await fetch("/api/message");
-            const data = await response.json();
-            document.getElementById("ML Guess").innerText = data.message;
-        }
-    </script>
-</body>
-</html> -->
-
 <!doctype html>
 <html lang="en">
 <head>
@@ -72,27 +5,88 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CLARITY</title>
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; color: #222; }
+    body { font-family: system-ui, sans-serif; font-size: 20px; line-height: 1.4; max-width: 1100px;
+           margin: 2rem auto; padding: 0 1rem; color: #111; background: #fff; }
+    h1 { font-size: 2.2rem; margin-bottom: .3rem; }
+    button { font-size: 1rem; padding: .4rem 1rem; cursor: pointer; }
+    input[type=file] { font-size: 1rem; }
     .row { display: flex; gap: 1rem; flex-wrap: wrap; margin-top: 1rem; }
-    .card { border: 1px solid #ddd; border-radius: 8px; padding: .5rem; width: 160px; text-align: center; font-size: .85rem; }
+    .card { border: 2px solid #ccc; border-radius: 8px; padding: .5rem; width: 180px; text-align: center; font-size: .85rem; background: #fff; }
     .card img { width: 100%; border-radius: 4px; }
-    #status { margin-top: 1rem; font-weight: 600; }
-    #reason { color: #555; }
+    #status { margin-top: 1rem; font-weight: 700; font-size: 1.4rem; }
+    #reason { color: #333; }
     .error { color: #b00020; }
     #preview { max-width: 200px; display: none; margin-top: 1rem; border-radius: 6px; }
+    img.zoom { cursor: pointer; }
+
+    /* ---------- Behind the scenes ---------- */
+    #bts { display: none; margin-top: 3rem; border-top: 6px solid #1f3a5f; background: #eef3f9;
+           border-radius: 0 0 10px 10px; padding: 1rem 1.5rem 1.5rem; }
+    #bts header { display: flex; justify-content: space-between; align-items: center; }
+    #bts h2 { margin: .3rem 0; font-size: 1.8rem; color: #1f3a5f; }
+    .step { background: #fff; border: 2px solid #c9d6e6; border-radius: 10px; padding: 1rem 1.2rem; margin-top: 1rem; }
+    .step h3 { margin: 0 0 .6rem; font-size: 1.3rem; color: #1f3a5f; }
+    .step h3 .num { display: inline-block; width: 1.8rem; height: 1.8rem; line-height: 1.8rem; text-align: center;
+                    border-radius: 50%; background: #1f3a5f; color: #fff; margin-right: .5rem; font-size: 1.1rem; }
+    .figs { display: flex; gap: 1.2rem; flex-wrap: wrap; align-items: flex-start; }
+    figure { margin: 0; text-align: center; font-size: .85rem; }
+    figure img { max-height: 200px; max-width: 200px; border: 2px solid #999; border-radius: 6px; display: block; margin: 0 auto .3rem; }
+    .view { padding: .5rem; border: 3px solid transparent; border-radius: 8px; }
+    .view.winner { border-color: #0a7a2f; background: #e5f6ea; }
+    .badge { display: inline-block; background: #0a7a2f; color: #fff; border-radius: 4px; padding: 0 .4rem; font-weight: 700; }
+    .note { color: #333; font-style: italic; }
+    table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+    th, td { text-align: left; padding: .3rem .5rem; border-bottom: 1px solid #ccd; vertical-align: middle; }
+    td img { height: 70px; border-radius: 3px; }
+    tr.found td { background: #e5f6ea; font-weight: 600; }
+    #ocr-strip { max-width: 100%; border: 2px solid #999; display: block; margin: .4rem 0; }
+    code { background: #f1f1f1; padding: .1rem .3rem; border-radius: 4px; word-break: break-word; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1rem; margin: 0; }
+    dt { font-weight: 700; }
+
+    /* ---------- Lightbox ---------- */
+    #lightbox { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.96); z-index: 10;
+                flex-direction: column; align-items: center; justify-content: center; cursor: zoom-out; }
+    #lightbox.open { display: flex; }
+    #lightbox img { max-width: 94vw; max-height: 84vh; object-fit: contain; background: #fff; }
+    #lightbox .caption { color: #fff; font-size: 1.3rem; margin-top: .8rem; text-align: center; padding: 0 1rem; }
+    #lightbox .close { position: absolute; top: .6rem; right: 1rem; font-size: 2.5rem; line-height: 1;
+                       color: #fff; background: none; border: 0; cursor: pointer; }
   </style>
 </head>
 <body>
   <h1>CLARITY</h1>
-  <p>Upload a photo of a Pokémon card (PNG or JPEG).</p>
+  <p>Upload a photo of a Pokémon card (PNG, JPEG or WebP).</p>
 
-  <input type="file" id="photo" accept="image/png,image/jpeg">
+  <input type="file" id="photo" accept="image/png,image/jpeg,image/webp">
   <button id="go">Identify</button>
-  <br><img id="preview" alt="Your photo">
+  <br><img id="preview" class="zoom" alt="Your photo" data-caption="Your photo">
 
   <div id="status"></div>
   <div id="reason"></div>
   <div id="results" class="row"></div>
+
+  <section id="bts">
+    <header>
+      <h2>Behind the scenes</h2>
+      <button id="bts-toggle">Hide</button>
+    </header>
+    <div id="bts-body">
+      <div class="step"><h3><span class="num">1</span>Photo and crop</h3><div id="step1" class="figs"></div></div>
+      <div class="step"><h3><span class="num">2</span>Views searched</h3>
+        <p class="note">Each view is searched upright and turned 180°. The view with the best top-1 score is kept.</p>
+        <div id="step2" class="figs"></div></div>
+      <div class="step"><h3><span class="num">3</span>Top matches (CLIP, before OCR)</h3><div id="step3"></div></div>
+      <div class="step"><h3><span class="num">4</span>OCR check</h3><div id="step4"></div></div>
+      <div class="step"><h3><span class="num">5</span>Decision</h3><div id="step5"></div></div>
+    </div>
+  </section>
+
+  <div id="lightbox" role="dialog" aria-modal="true" aria-label="Enlarged image">
+    <button class="close" aria-label="Close">&times;</button>
+    <img alt="">
+    <div class="caption"></div>
+  </div>
 
   <script>
     const photo = document.getElementById("photo");
@@ -100,15 +94,24 @@
     const statusEl = document.getElementById("status");
     const reasonEl = document.getElementById("reason");
     const resultsEl = document.getElementById("results");
+    const bts = document.getElementById("bts");
+
+    const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+    const fmt = x => (x == null ? "–" : Number(x).toFixed(3));
+
+    // An image that opens large in the overlay: src is shown on the page, large in the overlay
+    const zoomImg = (src, large, caption, alt = caption) =>
+      `<img class="zoom" src="${esc(src)}" data-large="${esc(large)}" data-caption="${esc(caption)}" alt="${esc(alt)}">`;
 
     photo.addEventListener("change", () => {
       const file = photo.files[0];
-      if (file) { preview.src = URL.createObjectURL(file); preview.style.display = "block"; }
+      if (file) { preview.src = URL.createObjectURL(file); preview.dataset.large = preview.src; preview.style.display = "block"; }
     });
 
     document.getElementById("go").addEventListener("click", async () => {
       const file = photo.files[0];
       resultsEl.innerHTML = ""; reasonEl.textContent = "";
+      bts.style.display = "none";
       if (!file) { statusEl.textContent = "Choose a photo first."; statusEl.className = "error"; return; }
 
       statusEl.className = ""; statusEl.textContent = "Identifying…";
@@ -127,19 +130,118 @@
         for (const m of data.matches) {
           const div = document.createElement("div");
           div.className = "card";
+          const url = `/card-image/${m.image_path}`;
           div.innerHTML = `
-            <img src="/card-image/${m.image_path}" alt="${m.name}">
-            <div><strong>${m.rank}. ${m.name}</strong></div>
-            <div>${m.set}</div>
-            <div>${m.card_id}</div>
+            ${zoomImg(url, url, `Match ${m.rank}: ${m.name}, ${m.set} (${m.card_id}), score ${fmt(m.score)}`, m.name)}
+            <div><strong>${m.rank}. ${esc(m.name)}</strong></div>
+            <div>${esc(m.set)}</div>
+            <div>${esc(m.card_id)}</div>
             <div>score ${m.score.toFixed(3)}</div>`;
           resultsEl.appendChild(div);
         }
+
+        if (data.debug) showBehindTheScenes(data);
       } catch (error) {
         statusEl.className = "error";
         statusEl.textContent = "Something went wrong: " + error;
       }
     });
+
+    // ---------- Behind the scenes ----------
+    function showBehindTheScenes(data) {
+      const d = data.debug;
+
+      // 1. Photo and crop
+      document.getElementById("step1").innerHTML = `
+        <figure>${zoomImg(d.photo.thumb, d.photo.large, "Uploaded photo")}<figcaption>Uploaded photo</figcaption></figure>
+        ${d.crop
+          ? `<figure>${zoomImg(d.crop.thumb, d.crop.large, "Cropper output (600×825)")}<figcaption>Cropper output</figcaption></figure>`
+          : `<p class="note">The cropper found nothing, so the full photo is used.</p>`}`;
+
+      // 2. Views searched
+      document.getElementById("step2").innerHTML = d.views.map(v => {
+        const way = v.flipped ? "flipped" : "upright";
+        const caption = `View: ${v.label}, ${way}, top-1 ${fmt(v.top1.score)} (${v.top1.name}, ${v.top1.card_id})`;
+        return `<figure class="view ${v.winner ? "winner" : ""}">
+          ${zoomImg(v.image.thumb, v.image.large, caption)}
+          <figcaption><strong>${esc(v.label)}</strong>, ${way}<br>top-1 ${fmt(v.top1.score)}<br>${esc(v.top1.name)}
+          ${v.winner ? '<br><span class="badge">chosen</span>' : ""}</figcaption></figure>`;
+      }).join("");
+
+      // 3. Top matches
+      const found = new Set(d.ocr_strip ? d.ocr_strip.found : []);
+      document.getElementById("step3").innerHTML = `
+        <p>CLIP margin (top-1 minus top-2): <strong>${fmt(d.clip_margin)}</strong></p>
+        <table><tr><th>#</th><th></th><th>Card</th><th>Set</th><th>Id</th><th>Score</th></tr>
+        ${d.candidates.map((c, i) => {
+          const url = `/card-image/${c.image_path}`;
+          return `<tr class="${found.has(c.card_id) ? "found" : ""}">
+            <td>${i + 1}</td>
+            <td>${zoomImg(url, url, `Candidate ${i + 1}: ${c.name}, ${c.set} (${c.card_id}), score ${fmt(c.score)}`, c.name)}</td>
+            <td>${esc(c.name)}</td><td>${esc(c.set)}</td><td>${esc(c.card_id)}</td><td>${fmt(c.score)}</td></tr>`;
+        }).join("")}</table>
+        ${found.size ? '<p class="note">Highlighted rows: OCR found that card\'s collector number.</p>' : ""}`;
+
+      // 4. OCR check
+      const step4 = document.getElementById("step4");
+      if (d.ocr_strip) {
+        const o = d.ocr_strip;
+        step4.innerHTML = `
+          <div class="figs">
+            <figure>${zoomImg(d.card.thumb, d.card.large, "Card used for search and OCR")}<figcaption>Card used for OCR</figcaption></figure>
+            <div style="flex:1; min-width: 300px">
+              <div>Bottom strip read by OCR:</div>
+              <img id="ocr-strip" class="zoom" src="${o.image}" data-large="${o.image}"
+                   data-caption="OCR strip: bottom 10% of the card, enlarged 3×" alt="OCR strip">
+              <dl>
+                <dt>Text read</dt><dd><code>${esc(o.text) || "(nothing)"}</code></dd>
+                <dt>Numbers found</dt><dd>${o.found.length ? o.found.map(esc).join(", ") : "none of the candidates"}</dd>
+                <dt>Outcome</dt><dd><strong>${esc(o.outcome)}</strong></dd>
+              </dl>
+            </div>
+          </div>`;
+      } else {
+        step4.innerHTML = `<figure>${zoomImg(d.card.thumb, d.card.large, "Card used for search")}</figure>
+          <p class="note">OCR was skipped: the best score was too low to be a card in the catalog.</p>`;
+      }
+
+      // 5. Decision
+      const t = data.timing_ms;
+      document.getElementById("step5").innerHTML = `
+        <dl>
+          <dt>Status</dt><dd><strong>${esc(data.status)}</strong></dd>
+          <dt>Reason</dt><dd>${esc(data.reason)}</dd>
+          <dt>Timing</dt><dd>${["crop", "search", "ocr", "total"].filter(k => k in t)
+                                  .map(k => `${k} ${Math.round(t[k])} ms`).join(" · ")}</dd>
+        </dl>`;
+
+      bts.style.display = "block";
+    }
+
+    const toggle = document.getElementById("bts-toggle");
+    const btsBody = document.getElementById("bts-body");
+    toggle.addEventListener("click", () => {
+      const hidden = btsBody.style.display === "none";
+      btsBody.style.display = hidden ? "" : "none";
+      toggle.textContent = hidden ? "Hide" : "Show";
+    });
+
+    // ---------- Lightbox: click any .zoom image to open; click, Esc or × to close ----------
+    const lightbox = document.getElementById("lightbox");
+    const lbImg = lightbox.querySelector("img");
+    const lbCaption = lightbox.querySelector(".caption");
+
+    document.addEventListener("click", e => {
+      const img = e.target.closest("img.zoom");
+      if (!img || lightbox.contains(img)) return;
+      lbImg.src = img.dataset.large || img.src;
+      lbImg.alt = img.alt;
+      lbCaption.textContent = img.dataset.caption || img.alt || "";
+      lightbox.classList.add("open");
+    });
+    const closeLightbox = () => { lightbox.classList.remove("open"); lbImg.removeAttribute("src"); };
+    lightbox.addEventListener("click", closeLightbox);
+    document.addEventListener("keydown", e => { if (e.key === "Escape") closeLightbox(); });
   </script>
 </body>
 </html>

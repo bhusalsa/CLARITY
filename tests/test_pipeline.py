@@ -44,10 +44,11 @@ def fake(monkeypatch):
     calls = {"search": 0, "ocr": 0}
 
     def setup(results, found=(), ocr_text="", flipped=False):
-        def fake_view(views):
+        def fake_view(views, return_all=False):
             calls["search"] += 1
             label, image = views[-1]
-            return image, [dict(r) for r in results], flipped, label
+            best = (image, [dict(r) for r in results], flipped, label)
+            return (*best, [best]) if return_all else best
         
         def fake_verify(card, candidate_ids):
             calls["ocr"] += 1
@@ -171,6 +172,44 @@ def test_result_has_agreed_fields(fake, photo):
     assert set(result["timing_ms"]) == {"crop", "search", "ocr", "total"}
     for match in result["matches"]:
         assert set(match) == MATCH_KEYS
+
+
+def is_jpeg_data_url(value):
+    import base64
+    prefix = "data:image/jpeg;base64,"
+    return isinstance(value, str) and value.startswith(prefix) and \
+        base64.b64decode(value[len(prefix):])[:3] == b"\xff\xd8\xff"     # JPEG magic bytes
+
+
+def test_debug_true_returns_every_step(fake, photo, monkeypatch):
+    monkeypatch.setattr(pipeline, "crop_card", lambda p: (p.resize(CARD_SIZE), None))   # cropper "worked"
+    fake(candidates([0.90, 0.80, 0.70]), found=["card-2"], ocr_text="2/100")
+
+    result = pipeline.identify(photo, debug=True)
+
+    assert set(result) == RESULT_KEYS | {"debug"}
+    d = result["debug"]
+    assert set(d) == {"photo", "crop", "views", "card", "clip_margin", "candidates", "ocr_strip"}
+    for key in ("photo", "crop", "card"):
+        assert is_jpeg_data_url(d[key]["thumb"]) and is_jpeg_data_url(d[key]["large"])
+    assert len(d["views"]) == 1 and d["views"][0]["winner"] is True
+    assert is_jpeg_data_url(d["views"][0]["image"]["thumb"])
+    assert d["views"][0]["top1"] == {"card_id": "card-1", "name": "Card 1", "score": 0.90}
+    assert d["clip_margin"] == pytest.approx(0.10)                     # before OCR moved card-2 first
+    assert [c["card_id"] for c in d["candidates"]] == ["card-1", "card-2", "card-3"]
+    assert is_jpeg_data_url(d["ocr_strip"]["image"])
+    assert d["ocr_strip"]["found"] == ["card-2"]
+    assert d["ocr_strip"]["outcome"] == "one candidate matched"
+    assert result["matches"][0]["card_id"] == "card-2"                # the normal result is unchanged
+
+
+def test_debug_false_has_no_debug_key(fake, photo):
+    fake(candidates([0.90, 0.80, 0.70]))
+
+    result = pipeline.identify(photo)
+
+    assert "debug" not in result
+    assert set(result) == RESULT_KEYS
 
 
 # --------------------------------------------------------------------------- verify_candidates

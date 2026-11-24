@@ -1,5 +1,6 @@
 """End-to-end card identification: photo in, one card, a shortlist, or "not found" out."""
 
+import base64
 import io
 import time
 import cv2
@@ -11,7 +12,11 @@ from clarity.config import (
 )
 from clarity.embedding.encoder import embed_pil_images
 from clarity.embedding.search import load_index, search
-from clarity.ocr.read_number import order_by_found, verify_candidates
+from clarity.ocr.read_number import bottom_strip, order_by_found, verify_candidates
+
+THUMB_SIDE = 200      # debug images: longest side of the thumbnail shown on the page
+LARGE_SIDE = 800      # ... and of the version opened in the overlay
+JPEG_QUALITY = 85
 
 
 def load_image(image):
@@ -43,10 +48,12 @@ def crop_card(photo):
     return Image.fromarray(rgb).resize(CARD_SIZE), None
 
 
-def best_view(views):
+def best_view(views, return_all=False):
     """Search every (label, image) view, each also turned 180 degrees; keep the best match.
 
     Returns (image, results, flipped, label) for the view whose top-1 score is highest.
+    With return_all=True, also returns a list of (image, results, flipped, label) for
+    every view searched, in search order.
     """
     images, info = [], []
     for label, image in views:
@@ -55,12 +62,13 @@ def best_view(views):
             info.append((label, flipped))
 
     embeddings = embed_pil_images(images).cpu().numpy().astype("float32")
-    best = None
+    best, searched = None, []
     for (label, flipped), image, embedding in zip(info, images, embeddings):
         results = search(embedding, k=EVAL_K)
+        searched.append((image, results, flipped, label))
         if best is None or results[0]["score"] > best[1][0]["score"]:
             best = (image, results, flipped, label)
-    return best
+    return (*best, searched) if return_all else best
 
 
 def add_image_paths(results):
@@ -75,7 +83,47 @@ def _result(status, reason, matches, reading, flipped, timing, crop=None):
     return {"status": status, "reason": reason, "matches": matches,
             "ocr": reading, "flipped": flipped, "timing_ms": timing, "crop": crop}
 
-def identify(image):
+
+# --------------------------------------------------------------------------- debug output
+
+def _data_url(image, max_side=None):
+    """A PIL image as a base64 JPEG data URL, shrunk so its longest side is at most max_side."""
+    image = image.convert("RGB")
+    if max_side:
+        image = image.copy()
+        image.thumbnail((max_side, max_side))
+    buffer = io.BytesIO()
+    image.save(buffer, format="JPEG", quality=JPEG_QUALITY)
+    return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def _sizes(image):
+    """Thumbnail for the page and a large version for the overlay."""
+    return {"thumb": _data_url(image, THUMB_SIDE), "large": _data_url(image, LARGE_SIDE)}
+
+
+def _debug(photo, crop, searched, winner, card, clip_results, ocr=None):
+    """Everything the "Behind the scenes" page shows, built after timing has stopped."""
+    win_label, win_flipped = winner
+    clip_margin = clip_results[0]["score"] - clip_results[1]["score"] if len(clip_results) > 1 else None
+    return {
+        "photo": _sizes(photo),
+        "crop": _sizes(crop) if crop is not None else None,
+        "views": [{
+            "label": label,
+            "flipped": flipped,
+            "top1": {k: results[0][k] for k in ("card_id", "name", "score")},
+            "winner": (label, flipped) == (win_label, win_flipped),
+            "image": _sizes(image),
+        } for image, results, flipped, label in searched],
+        "card": _sizes(card),
+        "clip_margin": clip_margin,
+        "candidates": add_image_paths([dict(r) for r in clip_results]),
+        "ocr_strip": ocr,
+    }
+
+
+def identify(image, debug=False):
     """Identify a card in a photo.
 
     Returns a dict:
@@ -87,6 +135,10 @@ def identify(image):
                  matched", "several matched" or "no match"}, or None if OCR didn't run
       flipped:   whether the card was upside down
       timing_ms: time per stage
+      crop:      which view won: "full photo" or "cropper"
+
+    With debug=True, the result also has a "debug" key with every intermediate step as
+    JPEG data URLs and numbers, for the app's "Behind the scenes" section.
     """
     timing = {}
     t0 = time.perf_counter()
@@ -94,6 +146,7 @@ def identify(image):
     # 1. Crop, keeping the full photo as an alternative
     photo = load_image(image)
     card, crop_note = crop_card(photo)
+    cropper_output = card if crop_note is None else None
     views = [("full photo", photo.resize(CARD_SIZE))]
     if crop_note is None:                       # the cropper found something
         views.append(("cropper", card))
@@ -101,12 +154,20 @@ def identify(image):
 
     # 2. Search every view in both orientations; keep the best match
     t1 = time.perf_counter()
-    card, results, flipped, crop_used = best_view(views)
+    if debug:
+        card, results, flipped, crop_used, searched = best_view(views, return_all=True)
+    else:
+        card, results, flipped, crop_used = best_view(views)
+    clip_results = [dict(r) for r in results] if debug else None   # before OCR re-ranks them
     timing["search"] = (time.perf_counter() - t1) * 1000
 
     if results[0]["score"] < MIN_SCORE:
         reason = f"best score {results[0]['score']:.3f} is below {MIN_SCORE}"
-        return _result("not_found", reason, [], None, flipped, timing, crop_used)
+        result = _result("not_found", reason, [], None, flipped, timing, crop_used)
+        if debug:
+            result["debug"] = _debug(photo, cropper_output, searched, (crop_used, flipped),
+                                     card, clip_results)
+        return result
 
     # 3. Look for each candidate's collector number in the OCR text, and re-rank.
     # One OCR pass; order_by_found is the same rule rerank_verified uses.
@@ -142,7 +203,14 @@ def identify(image):
         m["rank"] = i
 
     timing["total"] = (time.perf_counter() - t0) * 1000
-    return _result(status, reason, add_image_paths(matches), reading, flipped, timing, crop_used)
+    result = _result(status, reason, add_image_paths(matches), reading, flipped, timing, crop_used)
+    if debug:
+        strip = Image.fromarray(bottom_strip(card))         # the same strip ocr_texts reads
+        ocr = {"image": _data_url(strip),
+               "text": ocr_text, "found": found, "outcome": ocr_outcome}
+        result["debug"] = _debug(photo, cropper_output, searched, (crop_used, flipped),
+                                 card, clip_results, ocr)
+    return result
 
 
 def main():

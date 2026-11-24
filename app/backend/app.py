@@ -1,14 +1,14 @@
-import io
 import json
-from flask import Flask, abort, jsonify, render_template, request, send_from_directory
 
-from clarity.config import CARDS, DATA, ROOT
+from flask import Flask, abort, jsonify, render_template, request, send_from_directory
+from PIL import UnidentifiedImageError
+
+from clarity.config import CARDS, DATA
 from clarity.pipeline import identify
 
 app = Flask(__name__, template_folder="../frontend/templates")
 
-guess = ['temp','temp','temp']
-ALLOWED_TYPES = {"image/png", "image/jpeg"}
+ALLOWED_TYPES = {"image/png", "image/jpeg", "image/webp"}
 
 def to_plain(result):
     """Turn NumPy numbers into plain Python ones so the result converts to JSON."""
@@ -19,23 +19,22 @@ def to_plain(result):
 def index():
     return render_template("index.html")
 
-@app.route("/api/message")
-def get_message():
-    return jsonify({"message": str(guess)})
-
 @app.route("/api/upload", methods=["POST"])
 def upload():
     file = request.files.get("file")
     if file is None or file.filename == "":
         return jsonify({"error": "no file uploaded"}), 400
-    
+
     if file.mimetype not in ALLOWED_TYPES:
-        return jsonify({"error": "please upload a PNG or JPEG image"}), 400
+        return jsonify({"error": "please upload a PNG, JPEG or WebP image"}), 400
 
     try:
-        result = identify(file.read())
-    except Exception as error:                     # e.g. a corrupt image
-        return jsonify({"error": f"could not process the image: {error}"}), 400
+        result = identify(file.read(), debug=True)
+    except UnidentifiedImageError:                 # not a readable image: the upload's fault
+        return jsonify({"error": "could not read that file as an image"}), 400
+    except Exception as error:                     # anything else is a problem on our side
+        app.logger.exception("identify failed")
+        return jsonify({"error": f"server error while identifying the card: {error}"}), 500
     return jsonify(to_plain(result))
 
 @app.route("/card-image/<path:image_path>")
@@ -53,4 +52,5 @@ def warm_up():
     print("Models loaded.")
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    warm_up()
+    app.run(debug=False)
