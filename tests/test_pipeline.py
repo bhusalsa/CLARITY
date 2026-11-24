@@ -14,6 +14,8 @@ import io
 import pytest
 import torch
 from PIL import Image
+from clarity.config import CARD_SIZE
+from clarity.pipeline import crop_card
 
 import clarity.ocr.read_number as ocr
 import clarity.pipeline as pipeline
@@ -83,10 +85,17 @@ def test_load_image_accepts_path_bytes_and_pil(tmp_path, photo):
         assert img.size == photo.size
 
 
-def test_placeholder_crop_returns_card_size(photo):
-    card, problem = pipeline.crop_card(photo)
-    assert problem is None
+def test_crop_falls_back_to_full_photo_on_blank_image():
+    blank = Image.new("RGB", (400, 300), (20, 20, 20))      # dark: the cropper finds nothing
+    card, note = crop_card(blank)
     assert card.size == CARD_SIZE
+    assert note == "full photo"
+
+
+def test_crop_always_returns_rgb_card_size():
+    photo = Image.new("RGB", (900, 1200), (230, 230, 230))
+    card, _ = crop_card(photo)
+    assert card.size == CARD_SIZE and card.mode == "RGB"
 
 
 # --------------------------------------------------------------------------- decisions

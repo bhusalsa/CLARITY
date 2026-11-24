@@ -2,7 +2,8 @@
 
 import io
 import time
-
+import cv2
+from clarity.cropping.cropper import find_card
 from PIL import Image
 
 from clarity.config import (
@@ -23,12 +24,23 @@ def load_image(image):
 
 
 def crop_card(photo):
-    """Placeholder until Tiernan's cropper is ready.
+    """Crop with Tiernan's cropper, falling back to the whole photo if it finds nothing.
 
-    Must return (card image of CARD_SIZE, None) or (None, reason). For now it assumes
-    the photo is already a cropped card and only resizes it.
+    Returns (card, note): card is an RGB PIL image of CARD_SIZE, and note is None when
+    the cropper worked, or "full photo" when the fallback was used.
     """
-    return photo.resize(CARD_SIZE), None
+    buffer = io.BytesIO()
+    photo.save(buffer, format="PNG")
+    try:
+        cropped = find_card(buffer.getvalue())
+    except ValueError:
+        cropped = None
+
+    if cropped is None:
+        return photo.resize(CARD_SIZE), "full photo"
+
+    rgb = cv2.cvtColor(cropped, cv2.COLOR_BGR2RGB)     # OpenCV gives BGR; the encoder needs RGB
+    return Image.fromarray(rgb).resize(CARD_SIZE), None
 
 
 def best_orientation(card):
@@ -50,10 +62,9 @@ def add_image_paths(results):
     return results
 
 
-def _result(status, reason, matches, reading, flipped, timing):
+def _result(status, reason, matches, reading, flipped, timing, crop=None):
     return {"status": status, "reason": reason, "matches": matches,
-            "ocr": reading, "flipped": flipped, "timing_ms": timing}
-
+            "ocr": reading, "flipped": flipped, "timing_ms": timing, "crop": crop}
 
 def identify(image):
     """Identify a card in a photo.
@@ -71,11 +82,10 @@ def identify(image):
     t0 = time.perf_counter()
 
     # 1. Crop
-    card, problem = crop_card(load_image(image))
+    card, crop_note = crop_card(load_image(image))
     timing["crop"] = (time.perf_counter() - t0) * 1000
-    if card is None:
-        return _result("not_found", f"no card detected ({problem})", [], None, False, timing)
-
+    crop_used = crop_note or "cropper"
+    
     # 2. Search, trying both orientations
     t1 = time.perf_counter()
     card, results, flipped = best_orientation(card)
@@ -83,7 +93,7 @@ def identify(image):
 
     if results[0]["score"] < MIN_SCORE:
         reason = f"best score {results[0]['score']:.3f} is below {MIN_SCORE}"
-        return _result("not_found", reason, [], None, flipped, timing)
+        return _result("not_found", reason, [], None, flipped, timing, crop_used)
 
     # 3. Read the collector number and re-rank
     t2 = time.perf_counter()
@@ -121,7 +131,7 @@ def identify(image):
         matches = results[:TOP_K]
 
     timing["total"] = (time.perf_counter() - t0) * 1000
-    return _result(status, reason, add_image_paths(matches), reading, flipped, timing)
+    return _result(status, reason, add_image_paths(matches), reading, flipped, timing, crop_used)
 
 
 def main():

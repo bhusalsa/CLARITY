@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+<!-- <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -62,5 +62,84 @@
             document.getElementById("ML Guess").innerText = data.message;
         }
     </script>
+</body>
+</html> -->
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CLARITY</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; color: #222; }
+    .row { display: flex; gap: 1rem; flex-wrap: wrap; margin-top: 1rem; }
+    .card { border: 1px solid #ddd; border-radius: 8px; padding: .5rem; width: 160px; text-align: center; font-size: .85rem; }
+    .card img { width: 100%; border-radius: 4px; }
+    #status { margin-top: 1rem; font-weight: 600; }
+    #reason { color: #555; }
+    .error { color: #b00020; }
+    #preview { max-width: 200px; display: none; margin-top: 1rem; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <h1>CLARITY</h1>
+  <p>Upload a photo of a Pokémon card (PNG or JPEG).</p>
+
+  <input type="file" id="photo" accept="image/png,image/jpeg">
+  <button id="go">Identify</button>
+  <br><img id="preview" alt="Your photo">
+
+  <div id="status"></div>
+  <div id="reason"></div>
+  <div id="results" class="row"></div>
+
+  <script>
+    const photo = document.getElementById("photo");
+    const preview = document.getElementById("preview");
+    const statusEl = document.getElementById("status");
+    const reasonEl = document.getElementById("reason");
+    const resultsEl = document.getElementById("results");
+
+    photo.addEventListener("change", () => {
+      const file = photo.files[0];
+      if (file) { preview.src = URL.createObjectURL(file); preview.style.display = "block"; }
+    });
+
+    document.getElementById("go").addEventListener("click", async () => {
+      const file = photo.files[0];
+      resultsEl.innerHTML = ""; reasonEl.textContent = "";
+      if (!file) { statusEl.textContent = "Choose a photo first."; statusEl.className = "error"; return; }
+
+      statusEl.className = ""; statusEl.textContent = "Identifying…";
+      const form = new FormData();
+      form.append("file", file);
+
+      try {
+        const response = await fetch("/api/upload", { method: "POST", body: form });
+        const data = await response.json();
+        if (!response.ok) { statusEl.className = "error"; statusEl.textContent = data.error; return; }
+
+        const labels = { match: "Match found", candidates: "Closest matches", not_found: "No card found" };
+        statusEl.textContent = labels[data.status] || data.status;
+        reasonEl.textContent = `${data.reason} · crop: ${data.crop} · ${Math.round(data.timing_ms.total)} ms`;
+
+        for (const m of data.matches) {
+          const div = document.createElement("div");
+          div.className = "card";
+          div.innerHTML = `
+            <img src="/card-image/${m.image_path}" alt="${m.name}">
+            <div><strong>${m.rank}. ${m.name}</strong></div>
+            <div>${m.set}</div>
+            <div>${m.card_id}</div>
+            <div>score ${m.score.toFixed(3)}</div>`;
+          resultsEl.appendChild(div);
+        }
+      } catch (error) {
+        statusEl.className = "error";
+        statusEl.textContent = "Something went wrong: " + error;
+      }
+    });
+  </script>
 </body>
 </html>
