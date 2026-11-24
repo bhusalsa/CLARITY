@@ -43,15 +43,24 @@ def crop_card(photo):
     return Image.fromarray(rgb).resize(CARD_SIZE), None
 
 
-def best_orientation(card):
-    """Search the card as given and turned 180 degrees; keep whichever matches better."""
-    turned = card.rotate(180)
-    embeddings = embed_pil_images([card, turned]).cpu().numpy().astype("float32")
-    upright = search(embeddings[0], k=EVAL_K)
-    flipped = search(embeddings[1], k=EVAL_K)
-    if flipped[0]["score"] > upright[0]["score"]:
-        return turned, flipped, True
-    return card, upright, False
+def best_view(views):
+    """Search every (label, image) view, each also turned 180 degrees; keep the best match.
+
+    Returns (image, results, flipped, label) for the view whose top-1 score is highest.
+    """
+    images, info = [], []
+    for label, image in views:
+        for flipped in (False, True):
+            images.append(image.rotate(180) if flipped else image)
+            info.append((label, flipped))
+
+    embeddings = embed_pil_images(images).cpu().numpy().astype("float32")
+    best = None
+    for (label, flipped), image, embedding in zip(info, images, embeddings):
+        results = search(embedding, k=EVAL_K)
+        if best is None or results[0]["score"] > best[1][0]["score"]:
+            best = (image, results, flipped, label)
+    return best
 
 
 def add_image_paths(results):
@@ -82,14 +91,17 @@ def identify(image):
     timing = {}
     t0 = time.perf_counter()
 
-    # 1. Crop
-    card, crop_note = crop_card(load_image(image))
+    # 1. Crop, keeping the full photo as an alternative
+    photo = load_image(image)
+    card, crop_note = crop_card(photo)
+    views = [("full photo", photo.resize(CARD_SIZE))]
+    if crop_note is None:                       # the cropper found something
+        views.append(("cropper", card))
     timing["crop"] = (time.perf_counter() - t0) * 1000
-    crop_used = crop_note or "cropper"
-    
-    # 2. Search, trying both orientations
+
+    # 2. Search every view in both orientations; keep the best match
     t1 = time.perf_counter()
-    card, results, flipped = best_orientation(card)
+    card, results, flipped, crop_used = best_view(views)
     timing["search"] = (time.perf_counter() - t1) * 1000
 
     if results[0]["score"] < MIN_SCORE:

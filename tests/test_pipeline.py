@@ -22,7 +22,7 @@ import clarity.pipeline as pipeline
 from clarity.config import (CARD_SIZE, CARDS, CONFIDENT_MARGIN, DATA, FAISS_FILE, MIN_SCORE,
                             TCGAR_DIR, TOP_K)
 
-RESULT_KEYS = {"status", "reason", "matches", "ocr", "flipped", "timing_ms"}
+RESULT_KEYS = {"status", "reason", "matches", "ocr", "flipped", "timing_ms", "crop"}
 MATCH_KEYS = {"rank", "card_id", "name", "set", "score", "image_path"}
 
 
@@ -44,15 +44,16 @@ def fake(monkeypatch):
     calls = {"search": 0, "ocr": 0}
 
     def setup(results, found=(), ocr_text="", flipped=False):
-        def fake_orientation(card):
+        def fake_view(views):
             calls["search"] += 1
-            return card, [dict(r) for r in results], flipped
-
+            label, image = views[-1]
+            return image, [dict(r) for r in results], flipped, label
+        
         def fake_verify(card, candidate_ids):
             calls["ocr"] += 1
             return [c for c in candidate_ids if c in found], ocr_text
 
-        monkeypatch.setattr(pipeline, "best_orientation", fake_orientation)
+        monkeypatch.setattr(pipeline, "best_view", fake_view)
         monkeypatch.setattr(pipeline, "verify_candidates", fake_verify)
         monkeypatch.setattr(pipeline, "add_image_paths",
                             lambda ms: [m | {"image_path": f"images/{m['card_id']}.webp"} for m in ms])
@@ -94,18 +95,15 @@ def test_crop_always_returns_rgb_card_size():
 
 
 # --------------------------------------------------------------------------- decisions
-
-def test_no_card_detected_is_not_found_and_skips_search(fake, photo, monkeypatch):
-    calls = fake(candidates([0.9, 0.8]))
-    monkeypatch.setattr(pipeline, "crop_card", lambda p: (None, "no outline"))
+def test_no_card_detected_falls_back_to_full_photo(fake, photo, monkeypatch):
+    fake(candidates([0.9, 0.8]))
+    monkeypatch.setattr(pipeline, "crop_card",
+                        lambda p: (p.resize(pipeline.CARD_SIZE), "full photo"))
 
     result = pipeline.identify(photo)
 
-    assert result["status"] == "not_found"
-    assert "no outline" in result["reason"]
-    assert result["matches"] == []
-    assert calls == {"search": 0, "ocr": 0}
-
+    assert result["crop"] == "full photo"
+    assert result["status"] in {"match", "candidates"}
 
 def test_low_score_is_not_found_and_skips_ocr(fake, photo):
     calls = fake(candidates([MIN_SCORE - 0.01, MIN_SCORE - 0.02]))
@@ -115,7 +113,6 @@ def test_low_score_is_not_found_and_skips_ocr(fake, photo):
     assert result["status"] == "not_found"
     assert result["matches"] == []
     assert calls["ocr"] == 0
-
 
 def test_one_candidate_matched_is_moved_first_and_is_a_match(fake, photo):
     # CLIP ranks card-1 first, but OCR finds only card-3's collector number
