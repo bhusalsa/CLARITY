@@ -62,3 +62,4 @@ SEED = 0                                        # random seed for subsets and sy
 MIN_SCORE = 0.55          # below this, the photo probably isn't a card in the catalog
 CONFIDENT_MARGIN = 0.02   # top-1 minus top-2 score needed for a confident visual answer
 MIN_OCR_CONFIDENCE = 0.5  # OCR readings below this aren't trusted to decide alone
+OCR_STRIP_FRACTION = 0.25   # bottom part of the card that OCR reads

@@ -76,14 +76,22 @@ def _debug_steps(img, median, thresh, morph, contours, best_contour):
             "contours": contours_img, "box": box_img, "candidates": candidates}
 
 
-def find_card(image_bytes, debug=False):
+def find_card(image_bytes, debug=False, return_box=False):
     """Find the card in an encoded image (PNG/JPEG bytes or a file-like object).
 
     Returns the card as a BGR NumPy array of shape (825, 600, 3), or None if no card
     is found. Raises ValueError if the bytes can't be decoded as an image.
 
-    With debug=True, returns (card or None, steps): steps holds BGR images of each stage
-    ("blurred", "mask", "closed", "contours", "box") and a "candidates" list.
+    Optional extras are added after the card, always in this order:
+      return_box=True: box = (x, y, w, h) of the chosen region in the decoded image's
+                       pixels, or None if no card is found
+      debug=True:      steps = BGR images of each stage ("blurred", "mask", "closed",
+                       "contours", "box") and a "candidates" list
+    So the return value is:
+      neither:          card
+      return_box only:  (card, box)
+      debug only:       (card, steps)
+      both:             (card, box, steps)
     """
     if hasattr(image_bytes, "read"):
         image_bytes = image_bytes.read()
@@ -117,14 +125,15 @@ def find_card(image_bytes, debug=False):
 
     if best_contour is None:
         print("No card detected.")
-        if debug:
-            return None, _debug_steps(img, median, thresh, morph, contours, best_contour)
-        return None
+        cropped = None
+    else:
+        x, y, w, h = best_contour
+        cropped = img[y : y + h, x : x + w]
+        cropped = cv2.resize(cropped, (600, 825), interpolation=cv2.INTER_AREA)
 
-    x, y, w, h = best_contour
-    cropped = img[y : y + h, x : x + w]
-    cropped = cv2.resize(cropped, (600, 825), interpolation=cv2.INTER_AREA)
-
+    if not (debug or return_box):
+        return cropped
+    extras = (best_contour,) if return_box else ()
     if debug:
-        return cropped, _debug_steps(img, median, thresh, morph, contours, best_contour)
-    return cropped
+        extras += (_debug_steps(img, median, thresh, morph, contours, best_contour),)
+    return (cropped, *extras)

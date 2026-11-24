@@ -213,14 +213,17 @@
       const step4 = document.getElementById("step4");
       if (d.ocr_strip) {
         const o = d.ocr_strip;
+        const [srcW, srcH] = o.source_size;
         step4.innerHTML = `
           <div class="figs">
-            <figure>${zoomImg(d.card.thumb, d.card.large, "Card used for search and OCR")}<figcaption>Card used for OCR</figcaption></figure>
+            <figure>${zoomImg(o.source.thumb, o.source.large, `Image OCR used: ${o.source_from}, ${srcW} × ${srcH} px`)}
+              <figcaption><strong>Image OCR used</strong><br>${esc(o.source_from)}<br>${srcW} × ${srcH} px</figcaption></figure>
             <div style="flex:1; min-width: 300px">
-              <div>Bottom strip read by OCR:</div>
+              <div>Bottom strip read by OCR (bottom 10%, resized to 1800 px wide):</div>
               <img id="ocr-strip" class="zoom" src="${o.image}" data-large="${o.image}"
-                   data-caption="OCR strip: bottom 10% of the card, enlarged 3×" alt="OCR strip">
+                   data-caption="OCR strip: bottom 10% of the ${esc(o.source_from)} (${srcW} × ${srcH} px), resized to 1800 px wide" alt="OCR strip">
               <dl>
+                <dt>OCR input</dt><dd>${esc(o.source_from)}, ${srcW} × ${srcH} px</dd>
                 <dt>Text read</dt><dd><code>${esc(o.text) || "(nothing)"}</code></dd>
                 <dt>Numbers found</dt><dd>${o.found.length ? o.found.map(esc).join(", ") : "none of the candidates"}</dd>
                 <dt>Outcome</dt><dd><strong>${esc(o.outcome)}</strong></dd>

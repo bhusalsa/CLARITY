@@ -5,7 +5,7 @@ import io
 import time
 import cv2
 from clarity.cropping.cropper import find_card
-from PIL import Image
+from PIL import Image, ImageOps
 
 from clarity.config import (
     CARD_SIZE, CONFIDENT_MARGIN, EVAL_K, MIN_SCORE, TOP_K,
@@ -20,39 +20,49 @@ JPEG_QUALITY = 85
 
 
 def load_image(image):
-    """Accept a file path, raw bytes (e.g. an upload), or a PIL image."""
+    """Accept a file path, raw bytes (e.g. an upload), or a PIL image.
+
+    Files and bytes are turned upright using their EXIF orientation tag, so phone photos
+    saved sideways come in the right way up. PIL images are used as given.
+    """
     if isinstance(image, Image.Image):
         return image.convert("RGB")
     if isinstance(image, (bytes, bytearray)):
-        return Image.open(io.BytesIO(image)).convert("RGB")
-    return Image.open(image).convert("RGB")
+        image = io.BytesIO(image)
+    with Image.open(image) as img:
+        return ImageOps.exif_transpose(img).convert("RGB")
 
 
 def crop_card(photo, debug=False):
     """Crop with Tiernan's cropper, falling back to the whole photo if it finds nothing.
 
-    Returns (card, note): card is an RGB PIL image of CARD_SIZE, and note is None when
-    the cropper worked, or "full photo" when the fallback was used.
-    With debug=True, returns (card, note, steps), steps being the cropper's intermediate
-    images and candidates (None if the image couldn't be decoded).
+    Returns (card, note, full_res):
+      card:     RGB PIL image of CARD_SIZE, used for search
+      note:     None when the cropper worked, or "full photo" when the fallback was used
+      full_res: the cropper's region cut from the photo at its original resolution (for
+                OCR), or the whole photo if the cropper found nothing
+    With debug=True, returns (card, note, full_res, steps), steps being the cropper's
+    intermediate images and candidates (None if the image couldn't be decoded).
     """
     buffer = io.BytesIO()
-    photo.save(buffer, format="PNG")
+    photo.save(buffer, format="PNG")        # same pixels, so the cropper's box fits the photo
     steps = None
     try:
         if debug:
-            cropped, steps = find_card(buffer.getvalue(), debug=True)
+            cropped, box, steps = find_card(buffer.getvalue(), debug=True, return_box=True)
         else:
-            cropped = find_card(buffer.getvalue())
+            cropped, box = find_card(buffer.getvalue(), return_box=True)
     except ValueError:
-        cropped = None
+        cropped, box = None, None
 
     if cropped is None:
-        card, note = photo.resize(CARD_SIZE), "full photo"
+        card, note, full_res = photo.resize(CARD_SIZE), "full photo", photo
     else:
         rgb = cv2.cvtColor(cropped, cv2.COLOR_BGR2RGB)     # OpenCV gives BGR; the encoder needs RGB
         card, note = Image.fromarray(rgb).resize(CARD_SIZE), None
-    return (card, note, steps) if debug else (card, note)
+        x, y, w, h = box
+        full_res = photo.crop((x, y, x + w, y + h))
+    return (card, note, full_res, steps) if debug else (card, note, full_res)
 
 
 def best_view(views, return_all=False):
@@ -169,9 +179,9 @@ def identify(image, debug=False):
     # 1. Crop, keeping the full photo as an alternative
     photo = load_image(image)
     if debug:
-        card, crop_note, cropper_steps = crop_card(photo, debug=True)
+        card, crop_note, full_res, cropper_steps = crop_card(photo, debug=True)
     else:
-        card, crop_note = crop_card(photo)
+        card, crop_note, full_res = crop_card(photo)
     cropper_output = card if crop_note is None else None
     views = [("full photo", photo.resize(CARD_SIZE))]
     if crop_note is None:                       # the cropper found something
@@ -200,7 +210,12 @@ def identify(image, debug=False):
     t2 = time.perf_counter()
     clip_margin = results[0]["score"] - results[1]["score"]   # CLIP's own confidence, before OCR reorders
     ids = [r["card_id"] for r in results]
-    found, ocr_text = verify_candidates(card, ids)
+    # OCR reads the original pixels, not the 600x825 search image: the cropper's region at
+    # full resolution if that view won, otherwise the whole photo; turned like the winner.
+    ocr_image = full_res if crop_used == "cropper" else photo
+    if flipped:
+        ocr_image = ocr_image.rotate(180)
+    found, ocr_text = verify_candidates(ocr_image, ids)
     order, ocr_outcome = order_by_found(ids, found)
     by_id = {r["card_id"]: r for r in results}
     results = [by_id[c] for c in order]
@@ -231,8 +246,10 @@ def identify(image, debug=False):
     timing["total"] = (time.perf_counter() - t0) * 1000
     result = _result(status, reason, add_image_paths(matches), reading, flipped, timing, crop_used)
     if debug:
-        strip = Image.fromarray(bottom_strip(card))         # the same strip ocr_texts reads
+        strip = Image.fromarray(bottom_strip(ocr_image))    # the same strip ocr_texts reads
         ocr = {"image": _data_url(strip),
+               "source": _sizes(ocr_image), "source_size": list(ocr_image.size),
+               "source_from": "cropper region, full resolution" if crop_used == "cropper" else "whole photo",
                "text": ocr_text, "found": found, "outcome": ocr_outcome}
         result["debug"] = _debug(photo, cropper_output, searched, (crop_used, flipped),
                                  card, clip_results, ocr, cropper_steps)

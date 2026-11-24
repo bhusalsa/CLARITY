@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from clarity.config import CARDS
+from clarity.config import CARDS, OCR_STRIP_FRACTION
 
 # "4/102", "025/198", "SV107/SV122", "TG05/TG30". O, I and L are allowed in the digit
 # part because OCR often reads 0 as O and 1 as I or L; they are fixed afterwards.
@@ -44,12 +44,19 @@ def printed_key(card_id):
     return normalize_number(row["localId"]), (int(total) if pd.notna(total) else None)
 
 
-def bottom_strip(card_image, fraction=0.10, scale=3):
-    """Cut the bottom part of a flattened card and enlarge it for OCR."""
+def bottom_strip(card_image, fraction=OCR_STRIP_FRACTION, target_width=1800):
+    """Cut the bottom part of a card and resize it to target_width pixels wide for OCR.
+
+    The height scales by the same factor. A 600-px-wide card gives the same strip as the
+    old fixed 3x enlargement; larger photos are shrunk instead of enlarged further.
+    """
     arr = np.array(card_image.convert("RGB"))
-    h = arr.shape[0]
+    h, w = arr.shape[:2]
     strip = arr[int(h * (1 - fraction)):, :]
-    strip = cv2.resize(strip, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    scale = target_width / w
+    size = (target_width, max(1, round(strip.shape[0] * scale)))
+    interpolation = cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA
+    strip = cv2.resize(strip, size, interpolation=interpolation)
     return cv2.cvtColor(strip, cv2.COLOR_RGB2GRAY)
 
 
@@ -64,12 +71,12 @@ def parse_number(text):
     return normalize_number(number), total
 
 
-def read_number(card_image, min_confidence=0.3, fraction=0.10, scale=3):
+def read_number(card_image, min_confidence=0.3, fraction=0.10, target_width=1800):
     """OCR the bottom of a flattened card and return its collector number.
 
     Returns a dict with number, total, confidence and the raw text, or None.
     """
-    strip = bottom_strip(card_image, fraction, scale)
+    strip = bottom_strip(card_image, fraction, target_width)
     results = get_reader().readtext(strip)            # list of (box, text, confidence)
     results = [(text, conf) for _, text, conf in results if conf >= min_confidence]
     results.sort(key=lambda r: r[1], reverse=True)
@@ -117,9 +124,9 @@ CONFUSIONS = str.maketrans({"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1",
 SEPARATORS = "/1"          # a misread slash usually comes out as "1"
 
 
-def ocr_texts(card_image, fraction=0.10, scale=3):
+def ocr_texts(card_image, fraction=OCR_STRIP_FRACTION, target_width=1800):
     """All text OCR finds in the bottom strip, from a normal pass and a digits-only pass."""
-    strip = bottom_strip(card_image, fraction, scale)
+    strip = bottom_strip(card_image, fraction, target_width)
     reader = get_reader()
     normal = [text for _, text, _ in reader.readtext(strip)]
     digits = [text for _, text, _ in reader.readtext(strip, allowlist="0123456789/")]

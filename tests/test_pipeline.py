@@ -84,14 +84,15 @@ def test_load_image_accepts_path_bytes_and_pil(tmp_path, photo):
 
 def test_crop_falls_back_to_full_photo_on_blank_image():
     blank = Image.new("RGB", (400, 300), (20, 20, 20))      # dark: the cropper finds nothing
-    card, note = crop_card(blank)
+    card, note, full_res = crop_card(blank)
     assert card.size == CARD_SIZE
     assert note == "full photo"
+    assert full_res.size == blank.size                    # nothing found: OCR gets the whole photo
 
 
 def test_crop_always_returns_rgb_card_size():
     photo = Image.new("RGB", (900, 1200), (230, 230, 230))
-    card, _ = crop_card(photo)
+    card, _, _ = crop_card(photo)
     assert card.size == CARD_SIZE and card.mode == "RGB"
 
 
@@ -99,7 +100,7 @@ def test_crop_always_returns_rgb_card_size():
 def test_no_card_detected_falls_back_to_full_photo(fake, photo, monkeypatch):
     fake(candidates([0.9, 0.8]))
     monkeypatch.setattr(pipeline, "crop_card",
-                        lambda p: (p.resize(pipeline.CARD_SIZE), "full photo"))
+                        lambda p: (p.resize(pipeline.CARD_SIZE), "full photo", p))
 
     result = pipeline.identify(photo)
 
@@ -183,8 +184,8 @@ def is_jpeg_data_url(value):
 
 def test_debug_true_returns_every_step(fake, photo, monkeypatch):
     monkeypatch.setattr(pipeline, "crop_card",                                         # cropper "worked"
-                        lambda p, debug=False: (p.resize(CARD_SIZE), None, None) if debug
-                        else (p.resize(CARD_SIZE), None))
+                        lambda p, debug=False: (p.resize(CARD_SIZE), None, p, None) if debug
+                        else (p.resize(CARD_SIZE), None, p))
     fake(candidates([0.90, 0.80, 0.70]), found=["card-2"], ocr_text="2/100")
 
     result = pipeline.identify(photo, debug=True)
@@ -244,7 +245,63 @@ def test_find_card_debug_flag_keeps_the_crop_and_adds_steps():
     assert crop is None and not any(c["kept"] for c in steps["candidates"])
 
 
+def test_full_resolution_crop_matches_the_photo_inside_the_box():
+    import numpy as np
+    from clarity.cropping.cropper import find_card
+
+    rng = np.random.default_rng(0)
+    arr = np.zeros((900, 1200, 3), np.uint8)
+    arr[120:820, 300:780] = rng.integers(90, 180, size=(700, 480, 3))   # textured mid-gray "card"
+    photo = Image.fromarray(arr)
+    buffer = io.BytesIO()
+    photo.save(buffer, format="PNG")
+    _, box = find_card(buffer.getvalue(), return_box=True)
+
+    card, note, full_res = crop_card(photo)
+
+    x, y, w, h = box
+    assert note is None and card.size == CARD_SIZE
+    assert full_res.size == (w, h)                                    # not resized
+    assert np.array_equal(np.array(full_res), arr[y:y + h, x:x + w])  # same pixels as the box
+
+
+def test_load_image_applies_exif_orientation(tmp_path):
+    import numpy as np
+
+    stored = Image.new("RGB", (40, 20), (0, 0, 255))
+    stored.paste((255, 0, 0), (0, 0, 10, 20))          # red stripe on the left, as saved
+    exif = stored.getexif()
+    exif[0x0112] = 6                                    # Orientation: rotate 90 degrees clockwise to view
+    buffer = io.BytesIO()
+    stored.save(buffer, format="PNG", exif=exif)
+    path = tmp_path / "sideways.png"
+    path.write_bytes(buffer.getvalue())
+
+    upright = stored.transpose(Image.Transpose.ROTATE_270)          # what a viewer shows
+    for source in (buffer.getvalue(), path):
+        img = pipeline.load_image(source)
+        assert img.size == (20, 40)
+        assert np.array_equal(np.array(img), np.array(upright))      # red stripe now on top
+
+    assert pipeline.load_image(stored).size == (40, 20)             # PIL images are used as given
+
+
 # --------------------------------------------------------------------------- verify_candidates
+
+def test_bottom_strip_matches_old_3x_strip_for_600_wide_cards():
+    import cv2
+    import numpy as np
+
+    def old_strip(card_image, fraction=0.10, scale=3):              # the previous implementation
+        arr = np.array(card_image.convert("RGB"))
+        strip = arr[int(arr.shape[0] * (1 - fraction)):, :]
+        strip = cv2.resize(strip, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        return cv2.cvtColor(strip, cv2.COLOR_RGB2GRAY)
+
+    rng = np.random.default_rng(1)
+    card = Image.fromarray(rng.integers(0, 256, size=(825, 600, 3), dtype=np.uint8))
+    assert np.array_equal(ocr.bottom_strip(card, fraction=0.10), old_strip(card))
+    assert ocr.bottom_strip(Image.new("RGB", (2400, 3300)), fraction=0.10).shape == (round(330 * 0.75), 1800)  # shrunk, not 3x
 
 needs_cards = pytest.mark.skipif(not CARDS.exists(), reason="needs data/cards.parquet")
 
