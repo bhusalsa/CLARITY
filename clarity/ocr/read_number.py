@@ -110,3 +110,48 @@ def rerank(candidates, reading):
         return by_number + rest, "matched number only"
 
     return candidates, "no match"
+
+# Characters OCR commonly produces in place of digits and of the slash
+CONFUSIONS = str.maketrans({"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1",
+                            "|": "1", "[": "1", "]": "1", "!": "1"})
+SEPARATORS = "/1"          # a misread slash usually comes out as "1"
+
+
+def ocr_texts(card_image, fraction=0.10, scale=3):
+    """All text OCR finds in the bottom strip, from a normal pass and a digits-only pass."""
+    strip = bottom_strip(card_image, fraction, scale)
+    reader = get_reader()
+    normal = [text for _, text, _ in reader.readtext(strip)]
+    digits = [text for _, text, _ in reader.readtext(strip, allowlist="0123456789/")]
+    return normal + digits
+
+def clean(text):
+    """Uppercase, fix common confusions, and remove spaces."""
+    return text.upper().translate(CONFUSIONS).replace(" ", "")
+
+
+def number_variants(card_id):
+    """Ways a card's number and total could appear in OCR text."""
+    number, total = printed_key(card_id)
+    raw = str(load_cards().loc[card_id, "localId"]).upper()
+    numbers = {number, raw}                      # e.g. '35' and '035'
+    if total is None:
+        return {n for n in numbers}
+    return {f"{n}{sep}{total}" for n in numbers for sep in SEPARATORS}
+
+
+def verify_candidates(card_image, candidates):
+    """Return the candidates whose number and total appear in the OCR text, in CLIP order,
+    plus the cleaned text for debugging."""
+    text = clean(" ".join(ocr_texts(card_image)))
+    found = [c for c in candidates if any(v in text for v in number_variants(c))]
+    return found, text
+
+def rerank_verified(card_image, candidates):
+    """Move candidates whose number appears in the OCR text to the front, in CLIP order."""
+    found, _ = verify_candidates(card_image, candidates)
+    if not found:
+        return candidates, "no match"
+    rest = [c for c in candidates if c not in found]
+    outcome = "one candidate matched" if len(found) == 1 else "several matched"
+    return found + rest, outcome
