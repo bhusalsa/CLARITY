@@ -119,7 +119,7 @@ def _sizes(image):
     return {"thumb": _data_url(image, THUMB_SIDE), "large": _data_url(image, LARGE_SIDE)}
 
 
-CROPPER_STEPS = ("blurred", "mask", "closed", "contours", "box")
+CROPPER_STEPS = ("blurred", "mask", "closed", "edges", "contours", "box")
 
 
 def _cropper_debug(steps):

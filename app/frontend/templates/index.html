@@ -162,7 +162,8 @@
         ["blurred",  "Blurred",     "Median blur removes detail, keeping large regions"],
         ["mask",     "Gray mask",   "Keep mid-gray pixels (70–200 on every channel)"],
         ["closed",   "Closed mask", "Fill holes so the region is one blob"],
-        ["contours", "Candidates",  "Every blob found: green = chosen, orange = too small, red = too wide, gray = smaller than chosen"],
+        ["edges",    "Edges",       "Edges (Canny), a second source of card outlines"],
+        ["contours", "Candidates",  "Every candidate, labelled with its score: green = chosen, orange = from the gray mask, magenta = from edges"],
         ["box",      "Chosen box",  "Upright bounding box of the chosen blob"],
       ];
       const fig = (img, title, caption) =>
@@ -176,14 +177,18 @@
           : `<p class="note"><strong>Nothing kept, using the full photo.</strong></p>`);
 
       const kept = cand => cand.kept ? "<strong>kept</strong>" : esc(cand.why_rejected);
-      const big = c ? c.candidates.filter(cand => cand.area > 5000 || cand.kept) : [];
-      const small = c ? c.candidates.length - big.length : 0;
+      const part = (cand, k) => cand.parts ? cand.parts[k].toFixed(2) : "–";
+      const scored = c ? c.candidates.filter(cand => cand.score != null) : [];
+      const failed = c ? c.candidates.length - scored.length : 0;
       document.getElementById("step1-table").innerHTML = !c ? "" : `
-        <p>Blobs found: <strong>${c.candidates.length}</strong>${small ? ` (${small} too small to list, area ≤ 5000)` : ""}</p>
-        ${big.length ? `<table class="crop-table"><tr><th>Area</th><th>Size (w × h)</th><th>Position (x, y)</th><th>Result</th></tr>
-          ${big.sort((a, b) => b.area - a.area).map(cand => `<tr class="${cand.kept ? "found" : ""}">
-            <td>${Math.round(cand.area).toLocaleString()}</td><td>${cand.w} × ${cand.h}</td>
-            <td>${cand.x}, ${cand.y}</td><td>${kept(cand)}</td></tr>`).join("")}</table>` : ""}`;
+        <p>Candidates found: <strong>${c.candidates.length}</strong>${failed ? ` (${failed} not listed: too small or wider than tall)` : ""}</p>
+        ${scored.length ? `<table class="crop-table"><tr><th>Source</th><th>Area</th><th>Size (w × h)</th><th>Score</th>
+            <th>Aspect</th><th>Rect.</th><th>Fill</th><th>Size</th><th>Border</th><th>Result</th></tr>
+          ${scored.sort((a, b) => b.score - a.score).map(cand => `<tr class="${cand.kept ? "found" : ""}">
+            <td>${esc(cand.source)}</td><td>${Math.round(cand.area).toLocaleString()}</td><td>${cand.w} × ${cand.h}</td>
+            <td><strong>${cand.score.toFixed(3)}</strong></td><td>${part(cand, "aspect")}</td><td>${part(cand, "rect")}</td>
+            <td>${part(cand, "fill")}</td><td>${part(cand, "size")}</td><td>${part(cand, "border")}</td>
+            <td>${kept(cand)}</td></tr>`).join("")}</table>` : ""}`;
 
       // 2. Views searched
       document.getElementById("step2").innerHTML = d.views.map(v => {

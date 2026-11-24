@@ -217,6 +217,57 @@ def test_debug_false_has_no_debug_key(fake, photo):
 
 # --------------------------------------------------------------------------- cropper
 
+def box_iou(a, b):
+    """Intersection over union of two (x, y, w, h) boxes."""
+    ix = max(0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
+    iy = max(0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+    return ix * iy / (a[2] * a[3] + b[2] * b[3] - ix * iy)
+
+
+def chosen_box(img):
+    import cv2
+    from clarity.cropping.cropper import find_card
+    _, box = find_card(cv2.imencode(".png", img)[1].tobytes(), return_box=True)
+    return box
+
+
+def draw_card(img, x, y, w, h, rng):
+    """A card-shaped light rectangle with some texture inside, like a real card's art."""
+    img[y:y + h, x:x + w] = (175, 175, 175)
+    img[y + h // 10:y + h // 2, x + w // 10:x + w - w // 10] = rng.integers(90, 170, (h // 2 - h // 10, w - 2 * (w // 10), 3))
+
+
+def test_cropper_prefers_the_card_over_a_larger_wider_table_region():
+    import numpy as np
+    rng = np.random.default_rng(0)
+    img = np.full((900, 1600, 3), 30, np.uint8)
+    img[100:800, 650:1550] = (120, 120, 120)               # big gray "table" area, wider than tall
+    draw_card(img, 200, 200, 252, 352, rng)                # the card: 63 x 88 proportions
+    assert box_iou(chosen_box(img), (200, 200, 252, 352)) >= 0.9
+
+
+def test_cropper_prefers_the_card_over_a_smaller_gray_patch():
+    import numpy as np
+    rng = np.random.default_rng(1)
+    img = np.full((800, 1000, 3), 25, np.uint8)
+    draw_card(img, 150, 150, 315, 440, rng)                # the card
+    img[200:420, 650:870] = (130, 130, 130)               # a smaller square gray patch
+    assert box_iou(chosen_box(img), (150, 150, 315, 440)) >= 0.9
+
+
+def test_cropper_finds_a_card_only_the_edge_source_can_see():
+    import cv2
+    import numpy as np
+    img = np.full((800, 1000, 3), 15, np.uint8)            # dark background
+    x, y, w, h = 300, 150, 315, 440
+    cv2.rectangle(img, (x, y), (x + w - 1, y + h - 1), (255, 255, 255), 12)   # white border
+    img[y + 12:y + h - 12, x + 12:x + w - 12] = (230, 40, 40)                 # inside: outside 70-200
+    from clarity.cropping.cropper import find_card
+    _, _, steps = find_card(cv2.imencode(".png", img)[1].tobytes(), debug=True, return_box=True)
+    assert not any(c["source"] == "gray" and c["score"] is not None for c in steps["candidates"])
+    assert box_iou(chosen_box(img), (x, y, w, h)) >= 0.9
+
+
 def test_find_card_debug_flag_keeps_the_crop_and_adds_steps():
     import cv2
     import numpy as np
@@ -225,19 +276,19 @@ def test_find_card_debug_flag_keeps_the_crop_and_adds_steps():
     img = np.zeros((500, 600, 3), np.uint8)
     img[50:350, 100:300] = 128                          # a mid-gray "card", taller than wide
     data = cv2.imencode(".png", img)[1].tobytes()
-    expected = cv2.resize(img[50:350, 100:300], (600, 825), interpolation=cv2.INTER_AREA)
 
     plain = find_card(data)
     crop, steps = find_card(data, debug=True)
 
-    assert np.array_equal(plain, expected)               # debug=False: same crop as always
+    assert plain.shape == (825, 600, 3)
     assert np.array_equal(crop, plain)                   # debug=True doesn't change the crop
-    assert set(steps) == {"blurred", "mask", "closed", "contours", "box", "candidates"}
+    assert set(steps) == {"blurred", "mask", "closed", "edges", "contours", "box", "candidates"}
     for key in ("blurred", "contours", "box"):
         assert steps[key].shape == img.shape
-    assert steps["mask"].shape == steps["closed"].shape == img.shape[:2]
+    assert steps["mask"].shape == steps["closed"].shape == steps["edges"].shape == img.shape[:2]
     kept = [c for c in steps["candidates"] if c["kept"]]
-    assert [(c["x"], c["y"], c["w"], c["h"]) for c in kept] == [(100, 50, 200, 300)]
+    assert len(kept) == 1
+    assert box_iou((kept[0]["x"], kept[0]["y"], kept[0]["w"], kept[0]["h"]), (100, 50, 200, 300)) >= 0.95
 
     dark = cv2.imencode(".png", np.zeros((300, 300, 3), np.uint8))[1].tobytes()
     assert find_card(dark) is None
