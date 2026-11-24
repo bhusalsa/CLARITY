@@ -2,30 +2,51 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>Flask + Fetch Example</title>
+    <title>Flask + Return PNG Example</title>
 </head>
 <body>
-    <input type="text" id="userInput" placeholder="Enter some text...">
-    <button onclick="sendData()">Send to Flask</button>
-    <p id="responseOutput"></p>
+    <input type="file" id="imageInput" accept="image/png">
+    <button onclick="uploadImage()">Upload & Display</button>
+    <p id="statusOutput"></p>
+    <img id="returnedImage" alt="Returned PNG" style="display:none; max-width: 500px; margin-top: 10px;">
 
     <script>
-        async function sendData() {
-            const inputVal = document.getElementById("userInput").value;
+        async function uploadImage() {
+            const fileInput = document.getElementById("imageInput");
+            const statusOutput = document.getElementById("statusOutput");
+            const imgElement = document.getElementById("returnedImage");
+            const file = fileInput.files[0];
+
+            if (!file) {
+                statusOutput.innerText = "Please select a PNG file first.";
+                return;
+            }
+
+            const formData = new FormData();
+            formData.append("image", file);
 
             try {
-                const response = await fetch("/api/process", {
+                const response = await fetch("/api/upload", {
                     method: "POST",
-                    headers: {
-                        "Content-Type": "application/json"
-                    },
-                    body: JSON.stringify({ text: inputVal })
+                    body: formData
                 });
 
-                const result = await response.json();
-                document.getElementById("responseOutput").innerText = result.reply;
+                if (!response.ok) {
+                    const err = await response.json();
+                    statusOutput.innerText = err.error || "Upload failed";
+                    return;
+                }
+
+                // Convert the binary response into a Blob and create an object URL
+                const imageBlob = await response.blob();
+                const imageObjectURL = URL.createObjectURL(imageBlob);
+
+                imgElement.src = imageObjectURL;
+                imgElement.style.display = "block";
+                statusOutput.innerText = "Image returned from Flask:";
             } catch (error) {
                 console.error("Error:", error);
+                statusOutput.innerText = "An error occurred.";
             }
         }
     </script>

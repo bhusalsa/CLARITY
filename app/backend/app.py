@@ -1,25 +1,30 @@
-from flask import Flask, jsonify, render_template, request
+import io
+from flask import Flask, jsonify, render_template, request, send_file
 
 app = Flask(__name__, template_folder="../frontend/templates")
 
-
-# Route 1: Serves the main HTML page
 @app.route("/")
 def index():
-  return render_template("index.html")
+    return render_template("index.html")
 
+@app.route("/api/upload", methods=["POST"])
+def upload_image():
+    if "image" not in request.files:
+        return jsonify({"error": "No file part in request"}), 400
 
-# Route 2: Receives JSON from fetch() and returns a JSON response
-@app.route("/api/process", methods=["POST"])
-def process_data():
-  data = request.get_json()  # Extract JSON payload sent from JS
-  user_text = data.get("text", "")
+    file = request.files["image"]
 
-  # Process the data in Python
-  result = f"Server received: {user_text.upper()}"
+    if file.filename == "" or not file.filename.lower().endswith(".png"):
+        return jsonify({"error": "Please upload a valid PNG file"}), 400
 
-  return jsonify({"status": "success", "reply": result})
+    # Read the uploaded file into an in-memory byte stream
+    img_bytes = io.BytesIO(file.read())
+    img_bytes.seek(0)
 
+    # (Optional) Process img_bytes with Pillow/OpenCV here before returning
+
+    # Send the binary image back to the browser
+    return send_file(img_bytes, mimetype="image/png")
 
 if __name__ == "__main__":
-  app.run(debug=True)
+    app.run(debug=True)
