@@ -40,7 +40,7 @@ From `notebooks/eval_end_to_end.ipynb` (saved outputs) and `data/evaluation/end_
 
 - **Top-1:** the first card returned is the right one. **Shortlist:** the right card is anywhere in what the app shows. **Precision of "match":** of the answers given as one confident match, the share that were right.
 - **OCR:** it found a candidate's number on 42.0% of the mild images and 2.0% of the medium images, and on none of the harsh or TCG-AR images. On the synthetic set it changed 8 answers from wrong to right and none from right to wrong.
-- **Time per photo:** synthetic mean 680 ms (95th percentile 907 ms); TCG-AR mean 391 ms (95th percentile 474 ms), on an RTX 5060 Ti.
+- **Time per photo:** synthetic mean 680 ms (95th percentile 907 ms); TCG-AR mean 391 ms (95th percentile 474 ms).
 
 **Ablations** (same notebook): top-1, with shortlist in brackets, with one part switched off. Synthetic medium: 150 images. TCG-AR: a sample of 200 of the single-card photos.
 
@@ -65,6 +65,19 @@ From `notebooks/eval_synthetic.ipynb` (saved outputs). Synthetic set: 1,700 card
 | Harsh | 88.3% | 99.1% | 99.6% |
 | All | 93.2% | 99.7% | 99.9% |
 
+### Search alone on TCG-AR (cards cut from hand-labelled corners)
+
+From `notebooks/eval_tcgar.ipynb` (saved outputs). Each labelled card is warped flat from its four hand-labelled corners, turned upright using the dataset's orientation label, and searched; the cropper is not used. 635 annotations of 213 distinct cards, in 51 photos.
+
+| | Top-1 | Top-5 | Top-10 |
+|---|---|---|---|
+| All annotations (n=635) | 57.5% | 82.4% | 89.6% |
+| Distinct cards (n=213) | 60.9% | 84.8% | 90.0% |
+
+For distinct cards, each card's accuracy is first averaged over all of its annotations and then averaged over the 213 cards, so a card that appears many times counts once.
+
+Orientation matters: 203 of the annotations (88 distinct cards) show the card upside down. Turned upright using the label, their top-1 is 65.5% (top-5 87.2%); left upside down, it is 4.9% (top-5 13.3%).
+
 ### OCR upper bound
 
 From `notebooks/eval_synthetic.ipynb` (saved outputs). These numbers assume the collector number is read perfectly and re-rank CLIP's top 10 by it. They are upper bounds, not results the system achieves.
@@ -72,7 +85,9 @@ From `notebooks/eval_synthetic.ipynb` (saved outputs). These numbers assume the 
 | Top-1 | CLIP alone | Perfect number and set total | Perfect number only |
 |---|---|---|---|
 | Synthetic, all levels (5,100 images, cut from known corners) | 93.2% | 99.7% | 99.5% |
-| TCG-AR (635 cards, cut from hand-labelled corners) | 57.6% | 89.6% | 88.0% |
+| TCG-AR (635 annotations, cut from hand-labelled corners) | 57.6% | 89.6% | 88.0% |
+
+The TCG-AR row comes from an earlier run of `notebooks/eval_tcgar.ipynb`: `eval_synthetic.ipynb` read that run's results file and has not been rerun since. The current saved run of `eval_tcgar.ipynb` gives 57.5% for CLIP alone (see the table above).
 
 ## Setup
 
@@ -103,7 +118,7 @@ HF_TOKEN=hf_...
 All data lives in `data/`, which is not tracked by Git. Run these from the repository root.
 
 ```bash
-python scripts/pull_tcgdex.py                       # card table and reference images (about 35 minutes, 1.5 GB)
+python scripts/pull_tcgdex.py                       # card table and reference images
 python scripts/pull_tcgdex.py --sets sv03.5         # or a single set, for testing
 python -m clarity.embedding.build_index             # CLIP embeddings and the FAISS index
 python -m clarity.embedding.build_index --reembed   # embed every card again
@@ -117,7 +132,7 @@ The pull can be stopped and restarted: a rerun skips what is already on disk and
 python -c "from clarity.evaluation.synthetic import build_set; build_set()"
 ```
 
-This writes `data/synthetic/` (about 9 minutes, 2.7 GB). `notebooks/generate_test_images.ipynb` does the same and shows a sample.
+This writes `data/synthetic/`. `notebooks/generate_test_images.ipynb` does the same and shows a sample; in its last saved run, building the set took 8 minutes 30 seconds.
 
 ### TCG-AR test set
 
@@ -177,12 +192,12 @@ python -m pytest tests/ -q
 
 - **Reference images (TCGdex).** 19,665 English card images, one per card, at 600x825 pixels. These are what the search compares against.
 - **Synthetic set.** Reference cards damaged at three levels (mild, medium, harsh): color changes, a possible 180-degree turn, a perspective tilt onto a random background, lower resolution with blur, and JPEG compression. 100 cards from each of 17 series. Made by `clarity/evaluation/synthetic.py`.
-- **TCG-AR real photos.** 51 photos (1920x1080) of real French cards on a table, with hand-labelled card corners. See [TCG-AR test set](#tcg-ar-test-set).
+- **TCG-AR real photos.** 51 photos of real French cards on a table, with hand-labelled card corners. See [TCG-AR test set](#tcg-ar-test-set).
 - **Own photos.** Planned. `eval_end_to_end.ipynb` evaluates them automatically once `data/test_photos/` holds photos and a `labels.csv` with the columns `filename` and `card_id`.
 
 ### Card data
 
-`scripts/pull_tcgdex.py` downloads card metadata and images from the [TCGdex API](https://tcgdex.dev). Of the 23,736 cards it lists, 2,480 Pokémon TCG Pocket cards (digital only) and 1,590 cards without an image are dropped, which leaves 19,666 cards from 17 physical series. One of them, `dc1-1`, has no image in any format, so the index holds 19,665 cards. `data/cards.parquet` has one row per card with its id, name, number (`localId`), set, series, official set size, rarity, illustrator and `local_image_path` (relative to `data/`).
+`scripts/pull_tcgdex.py` downloads card metadata and images from the [TCGdex API](https://tcgdex.dev). It drops Pokémon TCG Pocket cards (digital only) and cards without an image, which leaves 19,666 cards from 17 physical series. One of them, `dc1-1`, has no image in any format, so the index holds 19,665 cards. `data/cards.parquet` has one row per card with its id, name, number (`localId`), set, series, official set size, rarity, illustrator and `local_image_path` (relative to `data/`).
 
 ```
 data/
@@ -236,3 +251,7 @@ CLARITY/
 - **Thresholds.** `MIN_SCORE` and `CONFIDENT_MARGIN` have not been calibrated on real photos.
 - **A held-out set of our own photos.** No real photos taken by the team have been evaluated yet.
 - **Pricing and condition grading.** Planned extensions: estimating a card's price and grading its condition, for example its centering.
+
+## Use of AI tools
+
+We used an AI assistant (Claude) to help write and debug code, draft documentation, and plan experiments. We made the design decisions, reviewed and tested the code, ran every evaluation, and checked the reported results ourselves.
