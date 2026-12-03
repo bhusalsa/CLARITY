@@ -1,9 +1,17 @@
+"""Synthetic test set: reference cards damaged at three levels (mild, medium, harsh).
+
+Each image gets a color change, possibly a 180-degree flip, a perspective tilt onto a
+random background, lower resolution with blur, and JPEG compression. build_set() saves
+the images and queries.csv; load_queries() reads it back.
+"""
+
+import json
+
+import cv2
 import numpy as np
 import pandas as pd
-import cv2
-import json
-from tqdm import tqdm
 from PIL import Image, ImageEnhance
+from tqdm import tqdm
 
 # CARD_W, CARD_H and DATA are also imported from here by notebooks/eval_synthetic.ipynb
 from clarity.config import CARD_H, CARD_W, CARDS, DATA, SEED, SYNTH_DIR, SYNTH_QUERIES, SYNTH_SUBSET
@@ -24,29 +32,30 @@ def make_rng(*parts):
     """A repeatable generator for one card and level, e.g. make_rng(position, level_index)."""
     return np.random.default_rng([SEED, *parts])
 
-# Picking the card subset to use for testing card search
-def pick_subset(per_series = 100):
-    #load the cards that have images
+
+def pick_subset(per_series=100):
+    """Pick `per_series` random cards with an image from each series and save the list."""
+    # load the cards that have images
     cards = pd.read_parquet(CARDS)
     has_image = cards["local_image_path"].notna() & (cards["local_image_path"] != "")
     cards = cards[has_image].reset_index(drop=True)
 
-    #shuffle the table then take the first 100 cards 
+    # shuffle the table, then take the first per_series cards of each series
     sample = cards.sample(frac=1, random_state=SEED).groupby("series_id").head(per_series)
 
     SYNTH_DIR.mkdir(parents=True, exist_ok=True)
     sample.to_csv(SYNTH_SUBSET, index=False)
-  
+
     return sample
 
 
-#  
-def adjust_color (img, rng, low, high):
-    #brightness
+def adjust_color(img, rng, low, high):
+    """Change brightness, contrast and saturation by random factors between low and high."""
+    # brightness
     b = float(rng.uniform(low, high))
-    #contrast
+    # contrast
     c = float(rng.uniform(low, high))
-    #saturation
+    # saturation
     s = float(rng.uniform(low, high))
 
     img = ImageEnhance.Brightness(img).enhance(b)
@@ -56,15 +65,15 @@ def adjust_color (img, rng, low, high):
     return img, {"brightness": b, "contrast": c, "saturation": s}
 
 
-#  
 def perspective(img, rng, corner_shift):
+    """Place the card on a larger random-colored canvas with each corner moved randomly."""
     card = np.array(img)
     h, w = card.shape[:2]
     pad = int(w * 0.5)
 
     background = tuple(int(v) for v in rng.integers(0, 256, size=3))
 
-     # Card corners in its own image: top-left, top-right, bottom-right, bottom-left
+    # Card corners in its own image: top-left, top-right, bottom-right, bottom-left
     src = np.float32([[0, 0], [w, 0], [w, h], [0, h]])
 
     # Same corners on the bigger canvas, each nudged randomly
@@ -75,6 +84,7 @@ def perspective(img, rng, corner_shift):
     out = cv2.warpPerspective(card, matrix, (w + 2 * pad, h + 2 * pad),
                               borderValue=background)
     return Image.fromarray(out), {"corners": np.round(dst, 1).tolist(), "background": list(background)}
+
 
 def flatten(img, corners, size=(CARD_W, CARD_H)):
     """Undo the tilt using the saved corners."""
@@ -101,7 +111,7 @@ def untilt(img, angle, size=(CARD_W, CARD_H)):
     top = (straight.height - h) // 2
     return straight.crop((left, top, left + w, top + h))
 
- 
+
 def lower_quality(img, scale, blur):
     """Shrink and enlarge back (loses detail), then optionally blur."""
     arr = np.array(img)
@@ -117,12 +127,11 @@ def lower_quality(img, scale, blur):
 def compress_jpeg(img, quality):
     """Save as JPEG at the given quality and load it back."""
     arr = np.array(img)[:, :, ::-1]                       # RGB -> BGR for OpenCV
-    ok, encoded = cv2.imencode(".jpg", arr, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    _, encoded = cv2.imencode(".jpg", arr, [cv2.IMWRITE_JPEG_QUALITY, quality])
     arr = cv2.imdecode(encoded, cv2.IMREAD_COLOR)[:, :, ::-1]   # back to RGB
     return Image.fromarray(arr), {"jpeg_quality": quality}
 
 
-#  
 def degrade(card_img, level, rng, only=None):
     """Apply the damage for one level. `only` applies a single kind, for ablations."""
     if only is not None and only not in KINDS:

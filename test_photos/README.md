@@ -1,10 +1,12 @@
 # test_photos/
 
-Real photos of Pokémon cards, used by `clarity/evaluation/` to measure how well CLARITY works. **Shared** by Samipya and Tiernan.
+Naming and labelling rules for the team's own photos of Pokémon cards, which are used to measure how well CLARITY works. **Shared** by Samipya and Tiernan.
 
-**Status: not started.** No photos or `labels.csv` have been added yet. Until then, the evaluations use the TCG-AR real test set and the synthetic set (see the top-level README). The plan below still applies.
+**Status: not started.** No photos or `labels.csv` have been added yet. Until then, the evaluations use the TCG-AR real test set and the synthetic set (see the root README). The plan below still applies.
 
-**The photos themselves are not in Git.** They live in the team's shared Drive folder; download them into this folder to run an evaluation. `.jpg`, `.jpeg`, `.png` and `.heic` files here are ignored by Git. **`labels.csv` will be tracked**, and it will be the official record of which card each photo shows.
+**Where the photos go.** Put the photos and `labels.csv` in `data/test_photos/`, which is gitignored, so the photos are never committed. `notebooks/eval_end_to_end.ipynb` reads them from there; `labels.csv` needs the columns `filename` and `card_id` (the TCGdex id, as in `data/cards.parquet`), and other columns are ignored.
+
+**The photos themselves are not in Git.** They live in the team's shared Drive folder; download them into `data/test_photos/` to run an evaluation. `labels.csv`, kept with them, is the official record of which card each photo shows.
 
 ## Naming photos
 
@@ -24,7 +26,7 @@ Add one row to `labels.csv` for every photo. Look up the card's id in `data/card
 
 | Column | Description | Example |
 |---|---|---|
-| `filename` | Photo file name in this folder | `sv03.5-001_samipya_01.jpg` |
+| `filename` | Photo file name in `data/test_photos/` | `sv03.5-001_samipya_01.jpg` |
 | `card_id` | Correct TCGdex card id | `sv03.5-001` |
 | `photographer` | Who took the photo | `samipya` |
 | `notes` | Anything unusual: lighting, angle, sleeve, glare, background | `in sleeve, some glare` |

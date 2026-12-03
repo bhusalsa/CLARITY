@@ -1,9 +1,23 @@
 # app/backend/
 
-A small API server that wraps the CLARITY pipeline so the frontend can send it a photo. **Shared** by Samipya and Tiernan.
+The Flask server for the CLARITY web app. **Owner: Tiernan.**
 
-## Suggested files
+## `app.py`
 
-| File | What it would do |
+```bash
+python -m app.backend.app
+```
+
+Run it from the repository root. It loads CLIP, the index and OCR first (`warm_up()`), so the first upload is not slow, then serves the page at http://127.0.0.1:5000.
+
+| Route | What it does |
 |---|---|
-| `main.py` | One identify endpoint: accept an uploaded photo, pass its bytes to `identify()` from `clarity/pipeline.py`, and return the result (`status`, `reason`, `matches`) as JSON. |
+| `GET /` | The upload page, `app/frontend/templates/index.html` |
+| `POST /api/upload` | Takes a photo in the form field `file` (PNG, JPEG or WebP) and returns `identify(..., debug=True)` as JSON: the answer plus the data for the "Behind the scenes" panel |
+| `GET /card-image/<path>` | Serves a reference image from `data/images/`, for the matched cards |
+
+Responses from `/api/upload`:
+
+- **200:** the result (`status`, `reason`, `matches`, `ocr`, `flipped`, `timing_ms`, `crop`, `debug`). See `clarity/README.md`.
+- **400:** no file, an unsupported file type, or a file that cannot be read as an image.
+- **500:** an unexpected error while identifying the card. It is logged on the server.

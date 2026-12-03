@@ -1,5 +1,9 @@
+import logging
+
 import cv2
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 # ---- Choosing between candidate blobs (used by find_card) -------------------------------
 CARD_ASPECT = 88 / 63          # height / width of a Pokemon card (88 x 63 mm)
@@ -20,25 +24,24 @@ EDGE_CLOSE_KERNEL = 7          # closing kernel that joins a card's outline into
 def detect_card(image_path):
     # 1. Load the image
     img = cv2.imread(image_path)
-    orig = img.copy()
-    
+
     # 2. Pre-process: Grayscale, Blur, and Edge Detection
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
     edged = cv2.Canny(blurred, 30, 150)
-    
+
     # 3. Find contours
     contours, _ = cv2.findContours(edged.copy(), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    
+
     # Sort contours by size and keep the largest ones
     contours = sorted(contours, key=cv2.contourArea, reverse=True)[:5]
-    
+
     card_contour = None
     for c in contours:
         # Approximate the contour perimeter
         peri = cv2.arcLength(c, True)
         approx = cv2.approxPolyDP(c, 0.02 * peri, True)
-        
+
         # A card will have 4 corner points
         #if len(approx) == 4:
         if True:
@@ -48,10 +51,9 @@ def detect_card(image_path):
     if card_contour is not None:
         # Draw a bounding box around the detected card
         cv2.drawContours(img, [card_contour], -1, (0, 255, 0), 3)
-        print("Card successfully detected!")
+        logger.debug("Card successfully detected!")
     else:
-        print("No card detected. Try a higher contrast background.")
-
+        logger.debug("No card detected. Try a higher contrast background.")
 
 
 def _edge_map(img):
@@ -194,7 +196,6 @@ def find_card(image_bytes, debug=False, return_box=False):
     median = cv2.medianBlur(img, 21)
     thresh = cv2.inRange(median, (70, 70, 70), (200, 200, 200))
 
-    
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (31, 31))
     morph = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel)
 
@@ -208,7 +209,7 @@ def find_card(image_bytes, debug=False, return_box=False):
     best_contour, candidates = _choose({"gray": contours, "edges": edge_contours}, img.shape)
 
     if best_contour is None:
-        print("No card detected.")
+        logger.debug("No card detected.")
         cropped = None
     else:
         x, y, w, h = best_contour

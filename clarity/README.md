@@ -1,32 +1,24 @@
 # clarity/
 
-The CLARITY Python package: everything between "photo in" and "matching cards out". Import it from the repo root, for example `from clarity.embedding.search import search`.
+The CLARITY Python package: everything between "photo in" and "answer out". Import it from the repository root, for example `from clarity.pipeline import identify`.
 
-| Folder | What it does | Owner |
+| Folder or file | Contents | Owner |
 |---|---|---|
-| `cropping/` | Find the card in a photo and produce an upright 600x825 crop (prototype) | Tiernan |
-| `embedding/` | CLIP model, encoder, FAISS index build and search | Samipya |
-| `ocr/` | Read the collector number and re-rank search candidates | Samipya |
-| `evaluation/` | Synthetic test set generator | Shared |
-
-## Files
-
-| File | What it does |
-|---|---|
-| `config.py` | One place for shared settings: data, index, synthetic and TCG-AR paths, the CLIP model name and sizes, card size (600x825), top-k (5), batch size (32), seed (0), and the pipeline's decision thresholds. `DATA` can be moved with the `CLARITY_DATA_DIR` environment variable, as in `scripts/pull_tcgdex.py`. |
-| `pipeline.py` | `identify(image)`: photo in, one card, a shortlist, or "not found" out. See below. |
+| `pipeline.py` | `identify()`: crop, search, OCR check and decision | Samipya |
+| `config.py` | Shared paths, model settings and decision thresholds | Shared |
+| `cropping/` | `find_card()`: finds the card in a photo | Tiernan |
+| `embedding/` | CLIP model, image embeddings, FAISS index and search | Samipya |
+| `ocr/` | `verify_candidates()`: checks candidates against the collector number | Samipya |
+| `evaluation/` | Synthetic test set and end-to-end evaluation code | Samipya |
 
 ## `pipeline.py`
 
-`identify(image)` accepts a file path, raw bytes (for example an upload) or a PIL image, and runs these steps:
+`identify(image, debug=False)` takes a file path, raw bytes (for example an upload) or a PIL image. Files and bytes are turned upright using their EXIF orientation. The steps are:
 
-1. **Crop:** `crop_card()` is a placeholder until Tiernan's cropper is ready. It assumes the photo is already a cropped card and only resizes it to 600x825. A real cropper must return `(card image, None)`, or `(None, reason)` if no card is found.
-2. **Search:** searches the card as given and turned 180°, keeps whichever orientation scores higher, and takes the top 10 candidates. If the best score is below `MIN_SCORE`, it returns "not found".
-3. **OCR re-rank:** reads the collector number and moves candidates whose printed number matches to the front.
-4. **Decide:**
-   - **`match`, from OCR:** the number and set total match exactly one candidate, and the OCR confidence is at least `MIN_OCR_CONFIDENCE`.
-   - **`match`, visual:** there's no OCR reading, and the top two scores differ by at least `CONFIDENT_MARGIN`.
-   - **`candidates`:** in every other case, it returns the five closest matches.
+1. **Crop:** `crop_card()` runs the cropper. The full photo is always kept as a second view. The cropper's region is also cut from the original photo at full resolution, for OCR.
+2. **Search:** `best_view()` embeds every view upright and turned 180 degrees, searches the index for the `EVAL_K` (10) nearest cards, and keeps the view with the best top-1 score.
+3. **OCR check:** `verify_candidates()` reads the bottom of the winning image at full resolution, and `order_by_found()` moves the candidates whose number and set total were found to the front.
+4. **Decide:** "not_found" if the best score is below `MIN_SCORE`; "match" if OCR found exactly one candidate, or if it found none and CLIP's top-1 leads its top-2 by at least `CONFIDENT_MARGIN`; otherwise "candidates".
 
 It returns a dict:
 
@@ -34,15 +26,31 @@ It returns a dict:
 |---|---|
 | `status` | `"match"`, `"candidates"` or `"not_found"` |
 | `reason` | Short explanation of the decision |
-| `matches` | List of `{rank, card_id, name, set, score, image_path}`: one item for a match, up to five for candidates, empty for not found |
-| `ocr` | What OCR read (number, total, confidence, raw text), or `None` |
-| `flipped` | Whether the card was upside down |
-| `timing_ms` | Time per stage: crop, search, OCR and total |
+| `matches` | List of `{rank, card_id, name, set, score, image_path}`: one item for a match, up to `TOP_K` (5) for candidates, empty for not found. `image_path` is relative to `data/`. |
+| `ocr` | `{"text", "outcome"}`: the cleaned OCR text and `"one candidate matched"`, `"several matched"` or `"no match"`; `None` if OCR did not run |
+| `flipped` | Whether the winning view was turned 180 degrees |
+| `timing_ms` | Milliseconds per stage: `crop`, `search`, `ocr`, `total` |
+| `crop` | Which view won: `"cropper"` or `"full photo"` |
 
-```python
-from clarity.pipeline import identify
+With `debug=True` the result also has a `debug` key with every intermediate image (as JPEG data URLs) and number, which the web app's "Behind the scenes" panel shows.
 
-result = identify("data/images/base1/base1-4.webp")
+From the command line:
+
+```bash
+python -m clarity.pipeline data/images/base1/base1-4.webp
+python -m clarity.pipeline data/images/base1/base1-4.webp --json
 ```
 
-The thresholds (`MIN_SCORE` 0.55, `CONFIDENT_MARGIN` 0.02, `MIN_OCR_CONFIDENCE` 0.5) are placeholders until calibrated on real photos. After OCR re-ranking, `matches` follow the re-ranked order, so scores aren't always in descending order.
+## `config.py`
+
+Every path, model setting and threshold, with a one-line comment each. The decision thresholds are:
+
+| Setting | Value | Meaning |
+|---|---|---|
+| `MIN_SCORE` | 0.55 | Below this top-1 similarity, the answer is "not_found" |
+| `CONFIDENT_MARGIN` | 0.02 | Top-1 minus top-2 score needed for a confident visual match |
+| `OCR_STRIP_FRACTION` | 0.25 | Bottom part of the card that OCR reads |
+| `EVAL_K` | 10 | Candidates checked by OCR |
+| `TOP_K` | 5 | Matches shown to the user |
+
+`MIN_SCORE` and `CONFIDENT_MARGIN` are placeholders until calibrated on real photos. `DATA` can be moved with the `CLARITY_DATA_DIR` environment variable, as in `scripts/pull_tcgdex.py`.

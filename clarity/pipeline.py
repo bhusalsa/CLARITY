@@ -20,7 +20,7 @@ JPEG_QUALITY = 85
 
 
 def load_image(image):
-    """Accept a file path, raw bytes (e.g. an upload), or a PIL image.
+    """Open a file path, raw bytes (for example an upload) or a PIL image as RGB.
 
     Files and bytes are turned upright using their EXIF orientation tag, so phone photos
     saved sideways come in the right way up. PIL images are used as given.
@@ -34,15 +34,16 @@ def load_image(image):
 
 
 def crop_card(photo, debug=False):
-    """Crop with Tiernan's cropper, falling back to the whole photo if it finds nothing.
+    """Run the cropper (clarity.cropping.cropper.find_card) on a photo.
 
     Returns (card, note, full_res):
-      card:     RGB PIL image of CARD_SIZE, used for search
-      note:     None when the cropper worked, or "full photo" when the fallback was used
-      full_res: the cropper's region cut from the photo at its original resolution (for
-                OCR), or the whole photo if the cropper found nothing
-    With debug=True, returns (card, note, full_res, steps), steps being the cropper's
-    intermediate images and candidates (None if the image couldn't be decoded).
+      card:     RGB PIL image of CARD_SIZE, used for search; the whole photo resized
+                if the cropper found nothing
+      note:     None when the cropper found a card, "full photo" when it didn't
+      full_res: the cropper's box cut from the photo at its original resolution (used
+                for OCR), or the whole photo if the cropper found nothing
+    With debug=True, returns (card, note, full_res, steps), where steps holds the
+    cropper's intermediate images and candidates (None if the image couldn't be decoded).
     """
     buffer = io.BytesIO()
     photo.save(buffer, format="PNG")        # same pixels, so the cropper's box fits the photo
@@ -66,11 +67,13 @@ def crop_card(photo, debug=False):
 
 
 def best_view(views, return_all=False):
-    """Search every (label, image) view, each also turned 180 degrees; keep the best match.
+    """Search each view upright and turned 180 degrees, and keep the best match.
 
-    Returns (image, results, flipped, label) for the view whose top-1 score is highest.
-    With return_all=True, also returns a list of (image, results, flipped, label) for
-    every view searched, in search order.
+    `views` is a list of (label, image) pairs, for example [("full photo", ...),
+    ("cropper", ...)]. Each image is embedded and searched for the EVAL_K nearest cards.
+    Returns (image, results, flipped, label) for the search whose top-1 score is highest.
+    With return_all=True, also returns the list of every (image, results, flipped, label)
+    searched, in search order.
     """
     images, info = [], []
     for label, image in views:
@@ -89,7 +92,7 @@ def best_view(views, return_all=False):
 
 
 def add_image_paths(results):
-    """Add each card's reference image path, as agreed in the search handoff."""
+    """Add each card's reference image path (relative to DATA) to search results, in place."""
     _, _, cards = load_index()
     for r in results:
         r["image_path"] = str(cards.loc[r["card_id"], "local_image_path"])
@@ -97,6 +100,7 @@ def add_image_paths(results):
 
 
 def _result(status, reason, matches, reading, flipped, timing, crop=None):
+    """The result dict returned by identify()."""
     return {"status": status, "reason": reason, "matches": matches,
             "ocr": reading, "flipped": flipped, "timing_ms": timing, "crop": crop}
 
@@ -157,21 +161,31 @@ def _debug(photo, crop, searched, winner, card, clip_results, ocr=None, cropper_
 
 
 def identify(image, debug=False):
-    """Identify a card in a photo.
+    """Identify the card in a photo: one card, a shortlist, or "not found".
+
+    `image` is a file path, raw bytes or a PIL image. The steps are:
+      1. Crop: run the cropper; the full photo is always kept as a second view.
+      2. Search: search every view upright and turned 180 degrees with CLIP and FAISS,
+         and keep the view with the best top-1 score (best_view).
+      3. OCR: read the bottom of the winning image at full resolution (the cropper's box,
+         or the whole photo) and move candidates whose number/total appear first.
+      4. Decide: "not_found" if the best score is below MIN_SCORE; "match" if OCR confirmed
+         exactly one candidate, or if no candidate was confirmed and CLIP's top-1 leads
+         top-2 by at least CONFIDENT_MARGIN; otherwise "candidates".
 
     Returns a dict:
-      status:    "match" (one confident answer), "candidates" (a shortlist) or "not_found"
+      status:    "match", "candidates" or "not_found"
       reason:    short explanation of the decision
       matches:   list of {rank, card_id, name, set, score, image_path}
                  (1 item for "match", up to TOP_K for "candidates", empty for "not_found")
       ocr:       {"text": cleaned OCR pieces joined by " | ", "outcome": "one candidate
                  matched", "several matched" or "no match"}, or None if OCR didn't run
-      flipped:   whether the card was upside down
-      timing_ms: time per stage
+      flipped:   whether the winning view was turned 180 degrees
+      timing_ms: milliseconds per stage
       crop:      which view won: "full photo" or "cropper"
 
     With debug=True, the result also has a "debug" key with every intermediate step as
-    JPEG data URLs and numbers, for the app's "Behind the scenes" section.
+    JPEG data URLs and numbers, for the app's "Behind the scenes" panel.
     """
     timing = {}
     t0 = time.perf_counter()

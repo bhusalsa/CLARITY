@@ -1,60 +1,62 @@
-# Project CLARITY
+# CLARITY
 
 **C**ard **L**ocalization, **A**utomated **R**ecognition, and **I**mage-Driven **T**rading card **Y**ield
 
----
+CLARITY identifies the exact Pokémon card in a photo: not only which Pokémon it is, but which printing, from which set. It compares the photo with 19,665 reference images from the TCGdex database and returns one confident answer, a short list of likely cards, or "not found". A small web app shows the answer and, in a "Behind the scenes" panel, every step the system took to reach it.
 
-## 🧠 Overview
+## How it works
 
-**CLARITY** identifies a Pokémon card from a photo. The cropping half finds the card and flattens it to an upright 600x825 image. The embedding half embeds that image with CLIP and searches a FAISS index of 19,665 reference card images from the TCGdex API, returning the closest matching cards. An OCR step reads the collector number printed on the card and uses it to re-rank CLIP's candidates.
+`identify()` in `clarity/pipeline.py` runs four steps.
 
-**Later work:** price valuation (predicting card prices) and condition grading (for example, measuring card centering).
+1. **Crop.** The cropper (`clarity/cropping/cropper.py`) looks for card-shaped regions in two ways: mid-gray regions (median blur, a 70-200 brightness mask, morphological closing) and outlines from edge detection (Canny). Every candidate that covers at least 0.5% of the photo and is taller than it is wide gets a score for how much it looks like a card: its height-to-width ratio compared with a real card (88 x 63 mm), how rectangular it is, how much of its bounding box it fills, and its size, with a penalty if it touches the photo's border. The best-scoring region is cut out as an upright box and resized to 600x825.
+2. **Search.** Both the crop and the full photo are searched, each upright and turned 180 degrees, so a card photographed upside down is still found. Each image is embedded with CLIP ViT-L/14 at 336x336 pixels (the image is squashed to a square, not center-cropped, so the whole card is kept). The 768-dimensional embeddings are normalized, and a FAISS `IndexFlatIP` index finds the reference cards with the highest cosine similarity. The view with the best top-1 score is kept, together with its 10 nearest cards.
+3. **OCR check.** EasyOCR reads the bottom 25% of the winning image at full resolution: the cropper's region cut from the original photo, or the whole photo if the full-photo view won. For each of the 10 candidates, the system looks for that card's collector number and set total in the text (for example `4/102`). A candidate counts as found only if the text contains its number and total with no other digit attached (see `clarity/ocr/README.md`). Found candidates move to the front.
+4. **Decide.**
+   - **not_found:** the best similarity score is below `MIN_SCORE` (0.55).
+   - **match:** OCR found exactly one candidate's number, or OCR found none and CLIP's top-1 score leads its top-2 by at least `CONFIDENT_MARGIN` (0.02).
+   - **candidates:** in every other case. If OCR found several candidates, those are shown; otherwise the five closest cards.
 
----
+The thresholds are in `clarity/config.py`. They are placeholders that have not yet been calibrated on real photos.
 
-## 🚦 Current status
+### Web app
 
-**Works now**
+`app/backend/app.py` is a Flask server with one upload endpoint. `app/frontend/templates/index.html` is the page: upload a PNG, JPEG or WebP photo, and it shows the status, the reason and the matching cards. Below the answer, the **Behind the scenes** panel shows each step for that photo: the cropper's intermediate images and its scored candidates, every view searched (with the winner marked), CLIP's top matches and margin, the strip OCR read with the text it found, and the final decision with the time per step. Every image can be clicked to open it full size.
 
-- Pulling card data and reference images from TCGdex (`scripts/pull_tcgdex.py`).
-- Embedding images with CLIP ViT-L/14-336, building the FAISS index, and searching it (`clarity/embedding/`).
-- Generating a synthetic test set from reference cards at three damage levels (`clarity/evaluation/synthetic.py`).
-- Evaluating search on the synthetic set and on the TCG-AR real test set. Both evaluations crop the card from known corners, so they test search, not cropping.
+## Results
 
-**In progress**
+All numbers below are taken from saved notebook outputs or from `data/evaluation/end_to_end_summary.csv`. The test sets are described in [Test data](#test-data).
 
-- **Cropping (Tiernan):** `clarity/cropping/pipeline.py` is a prototype. It finds card outlines but doesn't warp or rotate the card yet, and it can't be imported yet (see `clarity/cropping/README.md`).
-- **OCR re-ranking:** `clarity/ocr/read_number.py` reads the collector number and re-ranks candidates. So far only its upper bound has been measured, assuming a perfect reading (see Results). Accuracy with real OCR readings hasn't been measured yet.
-- **End-to-end pipeline:** `identify()` in `clarity/pipeline.py` runs crop, search, OCR re-ranking and a final decision, and returns one match, a shortlist, or "not found". Its crop step is a placeholder until Tiernan's cropper is ready: it assumes the photo is already a cropped card and only resizes it. Its thresholds in `clarity/config.py` (`MIN_SCORE`, `CONFIDENT_MARGIN`, `MIN_OCR_CONFIDENCE`) are placeholders until calibrated on real photos.
-- **Search output:** `search()` returns `rank`, `card_id`, `name`, `set` and `score`. `identify()` adds `image_path` to its matches, as agreed in the handoff, but `search()` itself doesn't return it yet.
+### Full system (photo in, final answer out)
 
-**Planned**
+From `notebooks/eval_end_to_end.ipynb` (saved outputs) and `data/evaluation/end_to_end_summary.csv`. Synthetic: 150 images per damage level, given to the system as they are. TCG-AR: 635 single-card photos cut from the TCG-AR images, each the labelled card's area enlarged by 50% on each side, so neighbouring cards are partly visible.
 
-- `app/`: a backend with one identify endpoint, and a web page to upload a photo.
-- `test_photos/`: our own labelled photos.
-- Price valuation and condition grading.
+| Test set | Images | Top-1 | Shortlist | CLIP top-1 (before OCR) | Answered "match" | Precision of "match" |
+|---|---|---|---|---|---|---|
+| Synthetic, mild | 150 | 97.3% | 99.3% | 92.0% | 84.0% | 100.0% |
+| Synthetic, medium | 150 | 87.3% | 98.7% | 87.3% | 64.7% | 99.0% |
+| Synthetic, harsh | 150 | 80.7% | 96.0% | 80.7% | 53.3% | 98.8% |
+| Synthetic, all | 450 | 88.4% | 98.0% | 86.7% | 67.3% | 99.3% |
+| TCG-AR single cards | 635 | 12.3% | 17.5% | 12.3% | 11.8% | 53.3% |
 
----
+- **Top-1:** the first card returned is the right one. **Shortlist:** the right card is anywhere in what the app shows. **Precision of "match":** of the answers given as one confident match, the share that were right.
+- **OCR:** it found a candidate's number on 42.0% of the mild images and 2.0% of the medium images, and on none of the harsh or TCG-AR images. On the synthetic set it changed 8 answers from wrong to right and none from right to wrong.
+- **Time per photo:** synthetic mean 680 ms (95th percentile 907 ms); TCG-AR mean 391 ms (95th percentile 474 ms), on an RTX 5060 Ti.
 
-## 📊 Results so far
+**Ablations** (same notebook): top-1, with shortlist in brackets, with one part switched off. Synthetic medium: 150 images. TCG-AR: a sample of 200 of the single-card photos.
 
-All results below crop the card from known corners. They measure search, not cropping.
+| | Synthetic medium | TCG-AR |
+|---|---|---|
+| Full system | 87.3% (98.7%) | 13.0% (19.5%) |
+| No OCR | 87.3% (98.7%) | 13.0% (19.5%) |
+| Cropper view only | 86.7% (98.0%) | 13.0% (19.0%) |
+| Full-photo view only | 79.3% (96.7%) | 3.0% (8.5%) |
+| No 180-degree turn | 80.0% (92.0%) | 7.0% (14.5%) |
 
-### TCG-AR real test set
+The TCG-AR result shows the main weakness: when other cards are visible, the cropper often does not isolate the right one, and the search then matches a different card. The TCG-AR cards are also French, while the reference images are English.
 
-635 card views across 213 distinct cards, in 51 images. From `notebooks/eval_tcgar.ipynb` (saved outputs) and `data/external/tcgar_real/results_baseline.csv`.
+### Search alone, with the card cut out from its known corners
 
-| | Top-1 | Top-5 | Top-10 |
-|---|---|---|---|
-| Per card view (635) | 57.6% | 82.2% | 89.6% |
-| Per distinct card (213) | 61.1% | 84.8% | 90.0% |
-| TCG-AR paper, as reported | 85.1% | 96.2% | — |
-
-The setups differ. The paper uses a trained model and its own crops, and has a slightly larger catalog. We use frozen CLIP, hand-labelled corners and 19,665 reference cards. The TCG-AR cards are **French**, and our references are English, which is a likely factor but not a proven cause. Upside-down cards must be rotated before search: for the 203 upside-down views, top-1 is 66.0% when rotated and 4.9% when not.
-
-### Synthetic test set
-
-1,700 cards (100 from each of 17 series) at three damage levels, 5,100 queries in total. From `data/synthetic/results_perfect_crop.csv`, made by `notebooks/eval_synthetic.ipynb`.
+From `notebooks/eval_synthetic.ipynb` (saved outputs). Synthetic set: 1,700 cards (100 from each of 17 series), each at three damage levels, 5,100 images in total. Each image is flattened using its stored corners and turned upright before search, so this measures the search step on its own.
 
 | Level | Top-1 | Top-5 | Top-10 |
 |---|---|---|---|
@@ -63,265 +65,174 @@ The setups differ. The paper uses a trained model and its own crops, and has a s
 | Harsh | 88.3% | 99.1% | 99.6% |
 | All | 93.2% | 99.7% | 99.9% |
 
-### OCR re-ranking: upper bounds
+### OCR upper bound
 
-These are **upper bounds, not achieved results**. They assume the collector number is read perfectly, then re-rank CLIP's top 10 by it. From `notebooks/eval_synthetic.ipynb`.
+From `notebooks/eval_synthetic.ipynb` (saved outputs). These numbers assume the collector number is read perfectly and re-rank CLIP's top 10 by it. They are upper bounds, not results the system achieves.
 
 | Top-1 | CLIP alone | Perfect number and set total | Perfect number only |
 |---|---|---|---|
-| Synthetic | 93.2% | 99.7% | 99.5% |
-| TCG-AR | 57.6% | 89.6% | 88.0% |
+| Synthetic, all levels (5,100 images, cut from known corners) | 93.2% | 99.7% | 99.5% |
+| TCG-AR (635 cards, cut from hand-labelled corners) | 57.6% | 89.6% | 88.0% |
 
-On TCG-AR, 89.6% equals the top-10 accuracy, because re-ranking can only reorder the top 10.
+## Setup
 
----
-
-## 🛠️ Setup
-
-The project runs on Windows through WSL (Ubuntu) with Python 3.12 and an NVIDIA GPU. CLIP is loaded onto the GPU (`"cuda"`), so a GPU is required.
+Requirements: Python 3.12 and an NVIDIA GPU with CUDA (CLIP runs on the GPU). The project was developed on Windows through WSL (Ubuntu).
 
 ```bash
 git clone <repository-url>
 cd CLARITY
-
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-`requirements.txt` already points pip at the PyTorch CUDA 13.0 builds (`--extra-index-url https://download.pytorch.org/whl/cu130`), so no separate PyTorch install is needed. In WSL, the GPU driver comes from Windows. Check that the GPU is visible with:
+`requirements.txt` points pip at the PyTorch CUDA 13.0 builds, so no separate PyTorch installation is needed. To check that the GPU is visible:
 
 ```bash
-nvidia-smi
 python -c "import torch; print(torch.cuda.is_available())"
 ```
 
-**Optional:** a Hugging Face token raises download rate limits for the CLIP model. Put it in a `.env` file at the repo root, which Git ignores:
+Optionally, put a Hugging Face token in a `.env` file in the repository root (ignored by Git) to raise the download rate limit for the CLIP model:
 
 ```
 HF_TOKEN=hf_...
 ```
 
-In VS Code, select `.venv` as the notebook kernel. Leave the kernel starting in the notebook's own folder, which is VS Code's default: `eval_synthetic.ipynb` and `generate_test_images.ipynb` take the repo root to be the parent of the folder they start in.
+### Card data and search index
 
----
-
-## ▶️ Running each step
-
-Run everything from the repo root with `.venv` active, in this order.
-
-**1. Pull the card data and reference images** (about 35 minutes and 1.5 GB):
+All data lives in `data/`, which is not tracked by Git. Run these from the repository root.
 
 ```bash
-python scripts/pull_tcgdex.py                 # all cards
-python scripts/pull_tcgdex.py --sets sv03.5   # a single set, for testing
+python scripts/pull_tcgdex.py                       # card table and reference images (about 35 minutes, 1.5 GB)
+python scripts/pull_tcgdex.py --sets sv03.5         # or a single set, for testing
+python -m clarity.embedding.build_index             # CLIP embeddings and the FAISS index
+python -m clarity.embedding.build_index --reembed   # embed every card again
 ```
 
-**2. Build the search index:**
+The pull can be stopped and restarted: a rerun skips what is already on disk and retries earlier failures. Use `--data-dir` or the `CLARITY_DATA_DIR` environment variable to store the data elsewhere.
 
-```bash
-python -m clarity.embedding.build_index             # reuses saved embeddings if they match the catalog
-python -m clarity.embedding.build_index --reembed   # embeds every card again
-```
-
-**3. Search for a card:**
-
-```bash
-python - <<'PY'
-from clarity.embedding.encoder import embed_image
-from clarity.embedding.search import search
-
-for match in search(embed_image("data/images/base1/base1-4.webp"), k=5):
-    print(match)
-PY
-```
-
-Or run the whole pipeline on an image. It accepts a file path, raw bytes or a PIL image, and tries the card both ways up:
-
-```bash
-python - <<'PY'
-from clarity.pipeline import identify
-
-result = identify("data/images/base1/base1-4.webp")
-print(result["status"], "-", result["reason"])
-for match in result["matches"]:
-    print(match)
-PY
-```
-
-`status` is `"match"` (one confident answer), `"candidates"` (up to five closest matches) or `"not_found"`. The result also includes the OCR reading, whether the card was upside down, and the time per stage.
-
-**4. Build the synthetic test set** (about 9 minutes, 2.7 GB):
+### Synthetic test set
 
 ```bash
 python -c "from clarity.evaluation.synthetic import build_set; build_set()"
 ```
 
-**5. Run the evaluations.** Open each notebook in VS Code and choose Run All, in this order:
+This writes `data/synthetic/` (about 9 minutes, 2.7 GB). `notebooks/generate_test_images.ipynb` does the same and shows a sample.
 
-1. `notebooks/eval_tcgar.ipynb` needs the TCG-AR set and `id_mapping.csv` (see [Test data](#-test-data)). It writes the crops and `results_baseline.csv`.
-2. `notebooks/eval_synthetic.ipynb` needs the synthetic set, and the TCG-AR results from step 1 for its OCR upper bounds.
+### TCG-AR test set
 
-**Tests:**
+The TCG-AR real test set comes from the TCG-AR paper ([arXiv:2607.02090](https://arxiv.org/abs/2607.02090)); its code is at [ULiege-VIULab/tcg-ar](https://github.com/ULiege-VIULab/tcg-ar).
+
+1. Clone the TCG-AR repository and, inside it, run `python -m scripts.download_assets --only real --force` (`--force` is needed because the annotations are already part of the clone).
+2. Copy the extracted `real/real/` folder to `data/external/tcgar_real/`.
+3. Create `data/external/tcgar_real/id_mapping.csv`, which maps the dataset's Pokémon TCG API ids to TCGdex ids. It was made with a local notebook that is not part of the repository.
+
+The images belong to the paper's authors and no data license is stated, so they are used for evaluation only.
+
+## How to run
+
+All commands run from the repository root with `.venv` active.
+
+**Web app.** Loads the models, then serves the page at http://127.0.0.1:5000:
 
 ```bash
-python -m pytest tests/
+python -m app.backend.app
 ```
 
----
+**Command line.** Identify one photo and print the answer, or the full result as JSON:
 
-## 📦 Data
+```bash
+python -m clarity.pipeline data/images/base1/base1-4.webp
+python -m clarity.pipeline data/images/base1/base1-4.webp --json
+```
 
-Everything lives in `data/`, which is **not tracked by Git**. It holds about 5 GB in total. To get it, either recreate it with the steps above, or copy the `data/` folder from a teammate, for example through the team's shared Drive. The TCG-AR files have to be downloaded separately (see [Test data](#-test-data)).
+**From Python:**
+
+```python
+from clarity.pipeline import identify
+
+result = identify("data/images/base1/base1-4.webp")   # a path, raw bytes or a PIL image
+print(result["status"], result["reason"], result["matches"])
+```
+
+**Tests.** Tests that need the GPU and the index are skipped when either is missing:
+
+```bash
+python -m pytest tests/ -q
+```
+
+**Evaluation notebooks.** Open them in VS Code with the `.venv` kernel, started in the `notebooks/` folder (VS Code's default), and run all cells.
+
+| Notebook | What it measures | What it saves |
+|---|---|---|
+| `eval_end_to_end.ipynb` | The full system on synthetic and TCG-AR single-card photos: accuracy, statuses, OCR, views, time, mistakes, ablations | `data/evaluation/end_to_end.csv`, `end_to_end_summary.csv` |
+| `eval_synthetic.ipynb` | Search alone on the synthetic set cut from known corners, and the OCR upper bound | `data/synthetic/results_perfect_crop.csv` |
+| `eval_tcgar.ipynb` | Search alone on TCG-AR cards cut from hand-labelled corners | `data/external/tcgar_real/crops/`, `results_baseline.csv`, `results_unrotated_flag2.csv` |
+| `eval_ocr.ipynb` | Real OCR readings on both test sets, compared with the earlier number-reading approach | `results_ocr.csv` in `data/synthetic/` and `data/external/tcgar_real/` |
+| `generate_test_images.ipynb` | Builds the synthetic test set | `data/synthetic/` |
+
+`eval_tcgar.ipynb` must run before `eval_synthetic.ipynb` and `eval_ocr.ipynb`, which read its results.
+
+## Test data
+
+- **Reference images (TCGdex).** 19,665 English card images, one per card, at 600x825 pixels. These are what the search compares against.
+- **Synthetic set.** Reference cards damaged at three levels (mild, medium, harsh): color changes, a possible 180-degree turn, a perspective tilt onto a random background, lower resolution with blur, and JPEG compression. 100 cards from each of 17 series. Made by `clarity/evaluation/synthetic.py`.
+- **TCG-AR real photos.** 51 photos (1920x1080) of real French cards on a table, with hand-labelled card corners. See [TCG-AR test set](#tcg-ar-test-set).
+- **Own photos.** Planned. `eval_end_to_end.ipynb` evaluates them automatically once `data/test_photos/` holds photos and a `labels.csv` with the columns `filename` and `card_id`.
+
+### Card data
+
+`scripts/pull_tcgdex.py` downloads card metadata and images from the [TCGdex API](https://tcgdex.dev). Of the 23,736 cards it lists, 2,480 Pokémon TCG Pocket cards (digital only) and 1,590 cards without an image are dropped, which leaves 19,666 cards from 17 physical series. One of them, `dc1-1`, has no image in any format, so the index holds 19,665 cards. `data/cards.parquet` has one row per card with its id, name, number (`localId`), set, series, official set size, rarity, illustrator and `local_image_path` (relative to `data/`).
 
 ```
 data/
-├── raw/                        # raw TCGdex API responses
-├── images/{set_id}/{card_id}.webp   # 600x825 reference images (19,665 files, ~1.5 GB)
-├── cards.parquet               # one row per card (use this one)
-├── cards.csv                   # same table as CSV
-├── failures.jsonl              # unresolved pull failures
-├── index/                      # made by build_index (~116 MB)
-│   ├── embeddings.npy          # CLIP embeddings, float32 [19665, 768]
-│   ├── card_ids.parquet        # card id for each row of embeddings.npy
-│   └── cards.faiss             # FAISS inner-product index
-├── synthetic/                  # made by build_set (~2.7 GB)
-│   ├── mild/, medium/, harsh/  # damaged images, one per card per level
-│   ├── test_subset.csv         # the 1,700 cards used
-│   ├── queries.csv             # one row per query, with the damage applied and the corners
-│   └── results_perfect_crop.csv   # search results, from eval_synthetic.ipynb
-└── external/tcgar_real/        # TCG-AR real test set (~612 MB)
-    ├── images/                 # 51 images, 1920x1080
-    ├── annotations_identity/   # card corners and Pokémon TCG API ids, one file per frame
-    ├── id_mapping.csv          # those ids mapped to TCGdex ids
-    ├── crops/, crops_unrotated/   # made by eval_tcgar.ipynb
-    └── results_baseline.csv, results_unrotated_flag2.csv
+├── cards.parquet, cards.csv   card table
+├── raw/                       raw TCGdex API responses
+├── images/                    reference images, {set_id}/{card_id}.webp
+├── index/                     embeddings.npy, card_ids.parquet, cards.faiss
+├── synthetic/                 synthetic test images and results
+├── external/tcgar_real/       TCG-AR images, annotations and results
+└── evaluation/                end-to-end evaluation results
 ```
 
-### How the TCGdex pull works
-
-Card metadata and reference images come from the [TCGdex API](https://tcgdex.dev) (`https://api.tcgdex.net/v2/en`).
-
-The pull script can be stopped and restarted at any time. A rerun skips cards that are already pulled and images already on disk, and retries anything listed in `failures.jsonl`. It sends at most about 20 requests per second, using 8 worker threads with retries and backoff. You can set a different location with `CLARITY_DATA_DIR` or `--data-dir`.
-
-```
-data/raw/
-├── series.json            # /series: the 21 series (id, name, logo)
-├── sets.json              # /sets: 220 sets (id, name, logo, cardCount)
-├── set_series_map.json    # set id -> series id, built from /series/{id}
-├── cards_list.json        # /cards: 23,736 cards (id, localId, name, image)
-├── cards_detail.jsonl     # /cards/{id}: one full raw response per line (19,666 lines, ~48 MB)
-└── image_fallbacks.jsonl  # ids whose image was converted from PNG (see below)
-```
-
-### Which cards are included
-
-| | Cards |
-|---|---|
-| Listed by `/cards` | 23,736 |
-| Dropped: Pokémon TCG Pocket (`tcgp` series, digital-only) | 2,480 |
-| Dropped: no image in the API | 1,590 |
-| **Kept** | **19,666** |
-
-The kept cards come from 17 physical series: `base` through `sv` and `me`. One of them has no image (see Known gaps), so the index holds 19,665 cards.
-
-### `cards.parquet` columns
-
-| Column | Description |
-|---|---|
-| `id`, `name`, `localId` | TCGdex card id (always `{set_id}-{localId}`), card name, number within the set |
-| `set_id`, `set_name`, `series_id` | Set and series the card belongs to |
-| `set_card_count_official` | Official card count of the set |
-| `category`, `rarity`, `stage` | e.g. `Pokemon` / `Trainer` / `Energy`, `Common`, `Basic` |
-| `variant_firstEdition`, `variant_holo`, `variant_normal`, `variant_reverse`, `variant_wPromo` | Variant flags from the API |
-| `hp`, `types`, `dexId`, `illustrator` | `types` and `dexId` are lists |
-| `image_url` | Source URL (`{image}/high.webp`) |
-| `local_image_path` | Path relative to `data/`; empty if the card has no image |
-| `image_source` | `webp`, or `png_fallback` if `high.webp` was missing and `high.png` was converted to webp |
-
-Pricing, attacks and other fields that aren't in the slim table are still available in `raw/cards_detail.jsonl`.
-
-### Known gaps
-
-- `ex14-97` and `sv03.5-163` were saved through the PNG fallback.
-- `dc1-1` (Team Magma's Numel, Double Crisis) has no image on TCGdex in any format. It is in the table with an empty `local_image_path`.
-
-### Loading the data
-
-```python
-import pandas as pd
-from pathlib import Path
-from PIL import Image
-
-cards = pd.read_parquet("data/cards.parquet")
-card = cards[cards["local_image_path"].notna()].iloc[0]
-Image.open(Path("data") / card["local_image_path"])
-```
-
----
-
-## 🧪 Test data
-
-**Reference images (TCGdex).** The 19,665 English card images in `data/images/` are what search compares against. See [Data](#-data).
-
-**TCG-AR real test set.** 51 images (1920x1080) of real cards with hand-labelled corners, from the TCG-AR paper ([arXiv:2607.02090](https://arxiv.org/abs/2607.02090), code at [ULiege-VIULab/tcg-ar](https://github.com/ULiege-VIULab/tcg-ar)). **The cards are French.** To get it:
-
-1. Clone the TCG-AR repository and, from inside it, run:
-   ```bash
-   python -m scripts.download_assets --only real --force
-   ```
-   `--force` is needed because the annotations already ship with the clone.
-2. Copy the extracted `real/real/` folder to `data/external/tcgar_real/`.
-3. Map the card ids from the Pokémon TCG API scheme to TCGdex ids. This was done in `notebooks/test_tcgar_mapping.ipynb`, which writes `data/external/tcgar_real/id_mapping.csv`.
-
-The images belong to the paper's authors, and no data license is stated, so we use them for evaluation only.
-
-**Synthetic test set.** Made from our own reference images by `clarity/evaluation/synthetic.py`: 100 cards from each series, each damaged at three levels with color changes, a 180° flip, perspective tilt, lower resolution and blur, and JPEG compression.
-
-**Our own photos.** Planned, in `test_photos/`. None have been added yet.
-
----
-
-## 🗂️ Project structure
+## Project structure
 
 ```
 CLARITY/
-├── clarity/                   # the Python package
-│   ├── pipeline.py            # identify(): photo in -> match, shortlist or "not found"
-│   ├── config.py              # shared paths, model settings and thresholds
-│   ├── cropping/              # find the card in a photo -> upright 600x825 crop (prototype)
-│   ├── embedding/             # CLIP model, encoder, FAISS index build, search
-│   ├── ocr/                   # read the collector number, re-rank candidates
-│   └── evaluation/            # synthetic test set generator
-├── app/
-│   ├── backend/               # planned: API with one "identify this card" endpoint
-│   └── frontend/              # planned: web page to upload a photo
-├── scripts/                   # pull_tcgdex.py downloads the card data
-├── tests/                     # pytest tests
-├── notebooks/                 # evaluations and experiments
-├── test_photos/               # planned: our own labelled photos
-├── archive/                   # early API test notebooks, kept for reference only
-├── requirements.txt
-└── data/                      # card data, images, index, test sets (not tracked by Git)
+├── clarity/        the Python package: config.py, pipeline.py and the parts below
+│   ├── cropping/   finds the card in a photo
+│   ├── embedding/  CLIP model, image embeddings, FAISS index and search
+│   ├── ocr/        checks candidates against the collector number on the card
+│   └── evaluation/ synthetic test set and end-to-end evaluation code
+├── app/            Flask web app: backend/ (server) and frontend/ (page)
+├── scripts/        pull_tcgdex.py downloads the card data
+├── notebooks/      evaluations and experiments
+├── tests/          pytest tests
+├── test_photos/    naming and labelling rules for our own photos
+├── archive/        early API test notebooks, kept for reference
+└── data/           card data, index and test sets (not tracked by Git)
 ```
 
-### Ownership
+## Team
 
-| Area | Owner |
-|---|---|
-| `clarity/embedding/`, `clarity/ocr/` | Samipya |
-| `clarity/cropping/` | Tiernan |
-| `clarity/evaluation/`, `app/`, `tests/`, `notebooks/`, `test_photos/` | Shared |
-| `scripts/`, `data/` | Samipya |
+- **Samipya:** embedding, search, OCR, the pipeline and the evaluation.
+- **Tiernan:** cropping and the web app.
 
-The two halves meet at one handoff. Cropping outputs a single upright RGB image at 600x825, or "no card found". Search returns up to five ranked cards. See the READMEs in `clarity/cropping/` and `clarity/embedding/`.
+## Data sources and references
 
----
+- [TCGdex](https://tcgdex.dev): card metadata and reference images.
+- TCG-AR dataset: [paper](https://arxiv.org/abs/2607.02090) and [code and data](https://github.com/ULiege-VIULab/tcg-ar).
+- CLIP: Radford et al., "Learning Transferable Visual Models From Natural Language Supervision" ([arXiv:2103.00020](https://arxiv.org/abs/2103.00020)); model [`openai/clip-vit-large-patch14-336`](https://huggingface.co/openai/clip-vit-large-patch14-336) through [Hugging Face Transformers](https://github.com/huggingface/transformers).
+- [FAISS](https://github.com/facebookresearch/faiss): similarity search.
+- [EasyOCR](https://github.com/JaidedAI/EasyOCR): text recognition.
+- [OpenCV](https://opencv.org): image processing in the cropper.
+- [Flask](https://flask.palletsprojects.com): web app.
 
-## 🧰 Tech stack
+## Limitations and future work
 
-- **Language:** Python 3.12
-- **Embedding and search:** PyTorch, Hugging Face Transformers (CLIP), FAISS
-- **Vision and OCR:** OpenCV, Pillow, EasyOCR
-- **Data:** pandas, PyArrow
-- **Planned:** FastAPI for the backend
+- **Isolating one card among others.** When other cards are visible, the cropper often picks the wrong region; this is the main reason for the low TCG-AR accuracy.
+- **Perspective warp.** The cropper cuts an upright box, so a tilted card keeps some background in the corners. Finding the card's four corners and warping it flat would give a cleaner image for both search and OCR.
+- **Several cards per photo.** The system returns one answer per photo.
+- **Thresholds.** `MIN_SCORE` and `CONFIDENT_MARGIN` have not been calibrated on real photos.
+- **A held-out set of our own photos.** No real photos taken by the team have been evaluated yet.
+- **Pricing and condition grading.** Planned extensions: estimating a card's price and grading its condition, for example its centering.

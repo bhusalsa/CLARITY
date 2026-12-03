@@ -9,18 +9,21 @@ Two groups:
   Skipped unless data/index/ exists and a CUDA GPU is available.
 """
 
+import base64
 import io
 
+import cv2
+import numpy as np
 import pytest
 import torch
 from PIL import Image
-from clarity.config import CARD_SIZE
-from clarity.pipeline import crop_card
 
 import clarity.ocr.read_number as ocr
 import clarity.pipeline as pipeline
 from clarity.config import (CARD_SIZE, CARDS, CONFIDENT_MARGIN, DATA, FAISS_FILE, MIN_SCORE,
                             TCGAR_DIR, TOP_K)
+from clarity.cropping.cropper import find_card
+from clarity.pipeline import crop_card
 
 RESULT_KEYS = {"status", "reason", "matches", "ocr", "flipped", "timing_ms", "crop"}
 MATCH_KEYS = {"rank", "card_id", "name", "set", "score", "image_path"}
@@ -176,7 +179,6 @@ def test_result_has_agreed_fields(fake, photo):
 
 
 def is_jpeg_data_url(value):
-    import base64
     prefix = "data:image/jpeg;base64,"
     return isinstance(value, str) and value.startswith(prefix) and \
         base64.b64decode(value[len(prefix):])[:3] == b"\xff\xd8\xff"     # JPEG magic bytes
@@ -225,8 +227,6 @@ def box_iou(a, b):
 
 
 def chosen_box(img):
-    import cv2
-    from clarity.cropping.cropper import find_card
     _, box = find_card(cv2.imencode(".png", img)[1].tobytes(), return_box=True)
     return box
 
@@ -238,7 +238,6 @@ def draw_card(img, x, y, w, h, rng):
 
 
 def test_cropper_prefers_the_card_over_a_larger_wider_table_region():
-    import numpy as np
     rng = np.random.default_rng(0)
     img = np.full((900, 1600, 3), 30, np.uint8)
     img[100:800, 650:1550] = (120, 120, 120)               # big gray "table" area, wider than tall
@@ -247,7 +246,6 @@ def test_cropper_prefers_the_card_over_a_larger_wider_table_region():
 
 
 def test_cropper_prefers_the_card_over_a_smaller_gray_patch():
-    import numpy as np
     rng = np.random.default_rng(1)
     img = np.full((800, 1000, 3), 25, np.uint8)
     draw_card(img, 150, 150, 315, 440, rng)                # the card
@@ -256,23 +254,16 @@ def test_cropper_prefers_the_card_over_a_smaller_gray_patch():
 
 
 def test_cropper_finds_a_card_only_the_edge_source_can_see():
-    import cv2
-    import numpy as np
     img = np.full((800, 1000, 3), 15, np.uint8)            # dark background
     x, y, w, h = 300, 150, 315, 440
     cv2.rectangle(img, (x, y), (x + w - 1, y + h - 1), (255, 255, 255), 12)   # white border
     img[y + 12:y + h - 12, x + 12:x + w - 12] = (230, 40, 40)                 # inside: outside 70-200
-    from clarity.cropping.cropper import find_card
     _, _, steps = find_card(cv2.imencode(".png", img)[1].tobytes(), debug=True, return_box=True)
     assert not any(c["source"] == "gray" and c["score"] is not None for c in steps["candidates"])
     assert box_iou(chosen_box(img), (x, y, w, h)) >= 0.9
 
 
 def test_find_card_debug_flag_keeps_the_crop_and_adds_steps():
-    import cv2
-    import numpy as np
-    from clarity.cropping.cropper import find_card
-
     img = np.zeros((500, 600, 3), np.uint8)
     img[50:350, 100:300] = 128                          # a mid-gray "card", taller than wide
     data = cv2.imencode(".png", img)[1].tobytes()
@@ -297,9 +288,6 @@ def test_find_card_debug_flag_keeps_the_crop_and_adds_steps():
 
 
 def test_full_resolution_crop_matches_the_photo_inside_the_box():
-    import numpy as np
-    from clarity.cropping.cropper import find_card
-
     rng = np.random.default_rng(0)
     arr = np.zeros((900, 1200, 3), np.uint8)
     arr[120:820, 300:780] = rng.integers(90, 180, size=(700, 480, 3))   # textured mid-gray "card"
@@ -317,8 +305,6 @@ def test_full_resolution_crop_matches_the_photo_inside_the_box():
 
 
 def test_load_image_applies_exif_orientation(tmp_path):
-    import numpy as np
-
     stored = Image.new("RGB", (40, 20), (0, 0, 255))
     stored.paste((255, 0, 0), (0, 0, 10, 20))          # red stripe on the left, as saved
     exif = stored.getexif()
@@ -340,9 +326,6 @@ def test_load_image_applies_exif_orientation(tmp_path):
 # --------------------------------------------------------------------------- verify_candidates
 
 def test_bottom_strip_matches_old_3x_strip_for_600_wide_cards():
-    import cv2
-    import numpy as np
-
     def old_strip(card_image, fraction=0.10, scale=3):              # the previous implementation
         arr = np.array(card_image.convert("RGB"))
         strip = arr[int(arr.shape[0] * (1 - fraction)):, :]

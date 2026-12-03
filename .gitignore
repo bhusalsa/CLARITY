@@ -13,3 +13,5 @@ test_photos/*.PNG
 test_photos/*.HEIC
 /notebooks/test_*.ipynb
 .env
+*.py[cod]
+.ipynb_checkpoints/

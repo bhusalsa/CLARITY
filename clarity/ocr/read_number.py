@@ -1,4 +1,10 @@
-"""Read a card's collector number with OCR and use it to re-rank CLIP's candidates."""
+"""Check CLIP's candidates against the collector number printed on the card, using OCR.
+
+The pipeline uses verify_candidates() and order_by_found(): OCR reads the bottom of the
+card, and every candidate whose number and set total (for example "4/102") appear in the
+text moves to the front. read_number(), parse_number() and rerank() are the earlier
+approach (read one number, then compare); notebooks/eval_ocr.ipynb still uses them.
+"""
 
 import re
 from functools import lru_cache
@@ -45,10 +51,12 @@ def printed_key(card_id):
 
 
 def bottom_strip(card_image, fraction=OCR_STRIP_FRACTION, target_width=1800):
-    """Cut the bottom part of a card and resize it to target_width pixels wide for OCR.
+    """Return the bottom part of a card as a grayscale array, resized for OCR.
 
-    The height scales by the same factor. A 600-px-wide card gives the same strip as the
-    old fixed 3x enlargement; larger photos are shrunk instead of enlarged further.
+    `fraction` is the share of the card's height to keep (config.OCR_STRIP_FRACTION by
+    default). The strip is resized to `target_width` pixels wide, keeping its proportions:
+    enlarged with cubic interpolation or shrunk with area interpolation. For a 600-px-wide
+    card this is a 3x enlargement.
     """
     arr = np.array(card_image.convert("RGB"))
     h, w = arr.shape[:2]
@@ -65,16 +73,17 @@ def parse_number(text):
     match = NUMBER_PATTERN.search(text.upper())
     if not match:
         return None
-    prefix, digits, total_prefix, total_digits = match.groups()
+    prefix, digits, _, total_digits = match.groups()
     number = prefix + digits.translate(DIGIT_FIXES)
     total = int(total_digits.translate(DIGIT_FIXES))
     return normalize_number(number), total
 
 
 def read_number(card_image, min_confidence=0.3, fraction=0.10, target_width=1800):
-    """OCR the bottom of a flattened card and return its collector number.
+    """Read one collector number from the bottom of a card (earlier approach).
 
-    Returns a dict with number, total, confidence and the raw text, or None.
+    Returns a dict with number, total, confidence and the raw text, or None. Not used by
+    the pipeline; kept for notebooks/eval_ocr.ipynb.
     """
     strip = bottom_strip(card_image, fraction, target_width)
     results = get_reader().readtext(strip)            # list of (box, text, confidence)
@@ -97,9 +106,10 @@ def read_number(card_image, min_confidence=0.3, fraction=0.10, target_width=1800
 
 
 def rerank(candidates, reading):
-    """Move candidates whose printed number matches the reading to the front.
+    """Move candidates whose printed number matches a read_number() result to the front.
 
-    Keeps CLIP's order within each group. Returns (new order, what happened).
+    Keeps CLIP's order within each group and returns (new order, outcome). Earlier
+    approach, kept for notebooks/eval_ocr.ipynb.
     """
     if reading is None:
         return candidates, "no reading"
@@ -118,6 +128,7 @@ def rerank(candidates, reading):
 
     return candidates, "no match"
 
+
 # Characters OCR commonly produces in place of digits and of the slash
 CONFUSIONS = str.maketrans({"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1",
                             "|": "1", "[": "1", "]": "1", "!": "1"})
@@ -132,6 +143,7 @@ def ocr_texts(card_image, fraction=OCR_STRIP_FRACTION, target_width=1800):
     digits = [text for _, text, _ in reader.readtext(strip, allowlist="0123456789/")]
     return normal + digits
 
+
 def clean(text):
     """Uppercase, fix common confusions, and remove spaces around a slash."""
     text = text.upper().translate(CONFUSIONS)
@@ -139,7 +151,12 @@ def clean(text):
 
 
 def number_variants(card_id):
-    """Ways a card's number and total could appear in OCR text."""
+    """Return the strings a card's number and set total could appear as in cleaned OCR text.
+
+    The number is used both as printed in localId (for example "035") and without leading
+    zeros ("35"), followed by "/" or "1" (OCR often reads the slash as 1) and the set total,
+    so 2/106 gives "2/106" and "21106". Cards with no known total use the number alone.
+    """
     number, total = printed_key(card_id)
     raw = str(load_cards().loc[card_id, "localId"]).upper()
     numbers = {number, raw}                      # e.g. '35' and '035'
@@ -149,12 +166,13 @@ def number_variants(card_id):
 
 
 def verify_candidates(card_image, candidates):
-    """Return the candidates whose number and total appear in the OCR text, in CLIP order,
-    plus the cleaned text for debugging.
+    """Return the candidates whose number and set total appear on the card.
 
-    Each OCR piece is checked on its own, and a variant only counts if no digit touches it
-    on either side, so "2/106" doesn't match inside "12/106" or "2/1060", and pieces
-    aren't joined into numbers that were never printed.
+    OCR reads the bottom strip of `card_image` (see ocr_texts()). Each piece of text is
+    cleaned and checked on its own against every candidate's number_variants(). A variant
+    only counts if no digit touches it on either side, so "2/106" doesn't match inside
+    "12/106" or "2/1060". Returns (found, text): the matching candidate ids in the order
+    given, and the cleaned OCR pieces joined by " | ".
     """
     pieces = [clean(t) for t in ocr_texts(card_image)]
 
@@ -165,8 +183,13 @@ def verify_candidates(card_image, candidates):
     found = [c for c in candidates if any(appears(v) for v in number_variants(c))]
     return found, " | ".join(pieces)
 
+
 def order_by_found(candidates, found):
-    """Put the OCR-verified candidates first, in CLIP order. Returns (new order, outcome)."""
+    """Move the OCR-verified candidates to the front, keeping CLIP's order in each group.
+
+    Returns (new order, outcome), where outcome is "one candidate matched", "several
+    matched" or "no match".
+    """
     if not found:
         return candidates, "no match"
     rest = [c for c in candidates if c not in found]
@@ -175,6 +198,6 @@ def order_by_found(candidates, found):
 
 
 def rerank_verified(card_image, candidates):
-    """Move candidates whose number appears in the OCR text to the front, in CLIP order."""
+    """Run verify_candidates() and order_by_found() in one call. Returns (new order, outcome)."""
     found, _ = verify_candidates(card_image, candidates)
     return order_by_found(candidates, found)
